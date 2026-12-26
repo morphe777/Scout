@@ -1,0 +1,176 @@
+"""SQLite database of the app, one file in the data folder."""
+
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from scout.domain.passages import fold
+
+MIGRATIONS = [
+    """
+    CREATE TABLE app (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        password_hash TEXT,
+        language TEXT NOT NULL DEFAULT 'fr'
+    );
+    INSERT INTO app (id) VALUES (1);
+    CREATE TABLE sessions (
+        hash TEXT PRIMARY KEY, created_at REAL NOT NULL, expires_at REAL NOT NULL
+    );
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE tokens (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL UNIQUE,
+        hint TEXT NOT NULL, access TEXT NOT NULL CHECK (access IN ('read', 'write')),
+        month_cap_eur REAL, created_at REAL NOT NULL, expires_at REAL, revoked_at REAL,
+        last_used_at REAL,
+        -- Given to the researches that name none.
+        project TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE projects (name TEXT PRIMARY KEY, month_cap_eur REAL);
+    CREATE TABLE providers (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, base_url TEXT NOT NULL,
+        api_key TEXT NOT NULL DEFAULT '', free INTEGER NOT NULL DEFAULT 0,
+        max_parallel INTEGER NOT NULL DEFAULT 2, timeout_s INTEGER NOT NULL DEFAULT 600
+    );
+    CREATE TABLE connectors (
+        id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, config TEXT NOT NULL DEFAULT '{}',
+        cost_usd REAL NOT NULL DEFAULT 0
+    );
+    -- data NULL = built-in profile, not changed by the user: its text comes from the app.
+    CREATE TABLE profiles (
+        id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
+        data TEXT, updated_at REAL NOT NULL
+    );
+    CREATE TABLE researches (
+        id TEXT PRIMARY KEY, query TEXT NOT NULL, context TEXT NOT NULL DEFAULT '',
+        project TEXT NOT NULL DEFAULT '', watch_id INTEGER,
+        -- '' = not chosen yet: the first step of the research does it.
+        profile_id TEXT NOT NULL, profile TEXT NOT NULL, params TEXT NOT NULL,
+        caller TEXT NOT NULL, status TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'plan',
+        iteration INTEGER NOT NULL DEFAULT 0, finish_early TEXT,
+        questions TEXT NOT NULL DEFAULT '[]', answer TEXT NOT NULL DEFAULT '',
+        plan TEXT, report TEXT, warnings TEXT NOT NULL DEFAULT '[]',
+        error TEXT, error_detail TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL, started_at REAL, finished_at REAL, active_s REAL NOT NULL DEFAULT 0,
+        search_text TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX researches_created ON researches (created_at);
+    CREATE TABLE queries (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        iteration INTEGER NOT NULL, engine TEXT NOT NULL, text TEXT NOT NULL,
+        angle TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'en',
+        status TEXT NOT NULL DEFAULT 'pending',
+        results INTEGER, error TEXT
+    );
+    CREATE INDEX queries_research ON queries (research_id, iteration);
+    CREATE TABLE sources (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        iteration INTEGER NOT NULL, key TEXT NOT NULL, url TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '', snippet TEXT NOT NULL DEFAULT '',
+        engines TEXT NOT NULL DEFAULT '[]', angle TEXT NOT NULL DEFAULT '', hits INTEGER NOT NULL DEFAULT 1,
+        content TEXT, full_url TEXT, partial TEXT, published TEXT, score REAL, status TEXT NOT NULL DEFAULT 'found', reason TEXT,
+        via TEXT, extract TEXT, relevance INTEGER, trust INTEGER, trust_reason TEXT,
+        kind TEXT, bias TEXT NOT NULL DEFAULT '[]', leads TEXT NOT NULL DEFAULT '[]', number INTEGER,
+        UNIQUE (research_id, key)
+    );
+    CREATE TABLE records (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES sources ON DELETE CASCADE,
+        data TEXT NOT NULL, unverified TEXT NOT NULL DEFAULT '[]', group_id INTEGER
+    );
+    CREATE INDEX records_research ON records (research_id);
+    CREATE TABLE groups (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        title TEXT NOT NULL, summary TEXT NOT NULL
+    );
+    CREATE TABLE syntheses (
+        research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        iteration INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (research_id, iteration)
+    );
+    CREATE TABLE questions (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        at REAL NOT NULL, caller TEXT NOT NULL, question TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', answer TEXT NOT NULL DEFAULT '',
+        enough INTEGER NOT NULL DEFAULT 0, error TEXT
+    );
+    -- A research made again on its own: request = the body of POST /api/researches.
+    CREATE TABLE watches (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, request TEXT NOT NULL,
+        every TEXT NOT NULL CHECK (every IN ('day', 'week', 'month')), hour INTEGER NOT NULL,
+        -- Weekday (0 = Monday) or day of the month, depending on `every`.
+        day INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, next_at REAL NOT NULL,
+        error TEXT, tries INTEGER NOT NULL DEFAULT 0, retry_at REAL
+    );
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY, research_id TEXT NOT NULL REFERENCES researches ON DELETE CASCADE,
+        at REAL NOT NULL, level TEXT NOT NULL, code TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX events_research ON events (research_id);
+    -- Paid or not, every outside call: kept when a research is deleted (spending stays true).
+    CREATE TABLE calls (
+        id INTEGER PRIMARY KEY, at REAL NOT NULL, research_id TEXT, caller TEXT NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, service TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '', step TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_eur REAL NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, error TEXT, project TEXT NOT NULL DEFAULT '',
+        estimated INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX calls_at ON calls (at);
+    CREATE INDEX calls_research ON calls (research_id);
+    CREATE TABLE pages (url TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT NOT NULL);
+    """,
+]
+
+
+class DataDirError(Exception):
+    pass
+
+
+def check_data_dir(path: Path) -> None:
+    """The app must be able to write in its data folder: otherwise stop at once, clearly."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as e:
+        owner = path.stat().st_uid if path.exists() else "none"
+        raise DataDirError(
+            f"Cannot write in {path}: running as UID {os.getuid()}, folder owned by {owner}. "
+            f"On the host: chown -R {os.getuid()}:{os.getgid()} <the folder mounted there>"
+        ) from e
+
+
+def open_database(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.create_function("fold", 1, fold, deterministic=True)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def migrate(path: Path) -> bool:
+    """Bring the schema up to date. True if the database was just created."""
+    with closing(open_database(path)) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+            conn.executescript(
+                f"BEGIN IMMEDIATE; {script}; PRAGMA user_version = {number}; COMMIT;"
+            )
+        return version == 0

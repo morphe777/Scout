@@ -1,0 +1,843 @@
+"""One research, from the request to the report.
+
+plan -> [ search -> select -> read -> gaps ] x passes -> report
+
+Each step writes its result in the database before the next one starts: after a restart, the
+research goes on where it was (R-40). A step that fails stops the research and says why (R-41):
+nothing is delivered as complete when a part is missing (R-34). A report already written is never
+lost because a resumption failed (R-43).
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
+from typing import Any
+
+from scout import prompts
+from scout.domain import records as rec
+from scout.domain.budget import effective_cap
+from scout.domain.clock import iso, now, today
+from scout.domain.errors import BudgetReached, EngineError, LLMError, ScoutError
+from scout.domain.passages import best_passages, fold
+from scout.domain.profile import Profile, for_request
+from scout.domain.research import (
+    RELEVANT,
+    check_report,
+    fix_citations,
+    order,
+    pick,
+    volume,
+)
+from scout.domain.urls import domain_of, in_domains, is_web, page_key, site_of
+from scout.engines.base import Query
+from scout.engines.registry import ENGINES, WEB
+from scout.llm import estimate_tokens
+from scout.reader import ReadError
+from scout.services import UI, Services
+
+log = logging.getLogger("scout.pipeline")
+
+SMALL = 6000  # contents brought by an engine are read several at a time
+DIGEST = 150_000  # characters of sources given to the report
+TABLE = 40_000  # characters of collected data given to the report
+LINE = 350  # characters of one record in a prompt
+BATCH = 150  # records grouped in one call
+SMALLEST = 20_000  # characters of sources below which a report is not worth its price
+SHORT = 4500  # tokens of a brief report
+MAX_RUN_S = 5400
+# What makes a report partial.
+INCOMPLETE = ("budget", "stopped", "pages_not_analysed", "queries_failed", "pass_failed")
+MAX_TOKENS = {"route": 1000, "plan": 5000, "select": 2500, "read": 8000, "gaps": 5000,
+              "group": 6000, "report": 14000, "follow": 5000}  # fmt: skip
+
+
+def split_site(text: str) -> tuple[str, str]:
+    """« words site:a.com » -> the words, and the site for the engines that take it apart. Several
+    sites stay in the text: only the engines with operators understand them."""
+    sites = re.findall(r"(?<!\S)site:(\S+)", text, re.I)
+    if len(sites) != 1 or not re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", sites[0]):
+        return text, ""
+    return " ".join(text.replace(f"site:{sites[0]}", " ").split()), sites[0]
+
+
+class StopCollecting(Exception):
+    """The report is made now, with what was found."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class NeedsInput(Exception):
+    pass
+
+
+class Pipeline:
+    fixed = 0
+    last_error: LLMError | None = None
+
+    def __init__(self, services: Services, research_id: str) -> None:
+        self.s = services
+        self.store = services.store
+        self.id = research_id
+        self.tag = prompts.new_tag()
+        self.started = time.monotonic()
+        self.load()
+
+    def load(self) -> None:
+        r = self.store.research(self.id)
+        self.r = r
+        self.p = Profile.model_validate(r["profile"])
+        self.params = r["params"]
+        self.lang: str = self.params["language"]
+        self.passes, self.queries, self.pages = volume(self.p, self.params["depth"])
+        self.budget = self.s.budget(r)
+
+    # ---- running ----
+
+    async def run(self) -> None:
+        """Ends in a final state, or raises asyncio.CancelledError when the app stops."""
+        started = time.monotonic()
+        self.store.update(self.id, status="running", started_at=self.r["started_at"] or now())
+        final: dict[str, Any] = {}
+        try:
+            if not self.r["profile_id"]:
+                await self.route()
+            final = await self._steps()
+        except NeedsInput:
+            final = {"status": "needs_input"}
+        except ScoutError as e:
+            log.warning("research %s failed: %s", self.id, e)
+            final = self.failed(e.code, e.detail[:500])
+        except Exception as e:
+            log.exception("research %s failed", self.id)
+            final = self.failed("internal", type(e).__name__)
+        finally:
+            self.budget.set_aside(0)
+            spent = time.monotonic() - started
+            self.store.run(
+                "UPDATE researches SET active_s = active_s + ? WHERE id = ?", spent, self.id
+            )
+        if final["status"] != "needs_input":
+            final["finished_at"] = now()
+        self.store.update(self.id, **final)
+
+    def failed(self, code: str, detail: str) -> dict[str, Any]:
+        self.store.event(self.id, code, "error", detail=detail)
+        if self.r["report"]:  # R-43
+            self.store.warn(self.id, "resume_failed", error=code)
+            return {"status": "partial"}
+        return {"status": "failed", "error": code, "error_detail": detail}
+
+    async def route(self) -> None:
+        """No profile given: the one whose description fits best."""
+        profiles = {
+            p["id"]: Profile.model_validate(p["profile"]) for p in self.store.profiles(True)
+        }
+        if not profiles:
+            raise ScoutError("unknown_profile", status=404)
+        chosen = next(iter(profiles))
+        if len(profiles) > 1:
+            schema = prompts.route_schema(list(profiles))
+            text = prompts.route(self.r["query"], self.r["context"], profiles)
+            chosen = str((await self.ask("fast", "route", text, schema))["profile"])
+        if not self.params.get("cap_by_person"):
+            self.params["max_cost_eur"] = effective_cap(
+                self.params["max_cost_eur"], profiles[chosen].max_cost_eur
+            )
+        self.store.update(
+            self.id, profile_id=chosen, params=self.params,
+            profile=for_request(profiles[chosen], self.params).model_dump(),
+        )  # fmt: skip
+        self.store.event(self.id, "routed", profile=profiles[chosen].name)
+        self.load()
+
+    def report_cost(self, characters: int) -> float:
+        return self.s.model("smart").cost_eur(characters // 3 + 3000, MAX_TOKENS["report"])
+
+    def short_cost(self) -> float:
+        """R-03: a brief report, if the long one does not fit in its limit."""
+        return self.s.model("smart").cost_eur((self.fixed + SMALLEST) // 3 + 3000, SHORT)
+
+    async def _steps(self) -> dict[str, Any]:
+        self.s.model("smart")
+        fast = self.s.model("fast")
+        r = self.r
+        # R-03. What is always in the report, then a fair part of what may be read: the sources
+        # given to the report shrink if the money left asks for it, never the report itself.
+        self.fixed = len(r["query"]) + len(r["context"]) + len(r["answer"]) + 8000
+        self.fixed += TABLE if self.p.records else 0
+        self.fixed += TABLE // 2 if self.params.get("previous") else 0
+        digest = min(DIGEST, SMALLEST + self.passes * self.pages * 700)
+        aside = self.report_cost(self.fixed + digest) + self.short_cost()
+        if self.p.records and self.p.records.group:
+            aside += fast.cost_eur(150 * LINE // 3 + 1000, MAX_TOKENS["group"])
+        self.budget.set_aside(aside)
+        steps: dict[str, Callable[[], Awaitable[str]]] = {
+            "plan": self.plan, "search": self.search, "select": self.select,
+            "read": self.read, "gaps": self.gaps,
+        }  # fmt: skip
+        stage = self.r["stage"]
+        try:
+            while stage != "report":
+                if stage != "plan":
+                    self.check_stop()
+                stage = await steps[stage]()
+                self.store.update(self.id, stage=stage)
+        except (BudgetReached, StopCollecting) as e:
+            if self.store.research(self.id)["plan"] is None:
+                raise
+            reason = e.code if isinstance(e, BudgetReached) else e.reason
+            self.params["cut_at"] = stage
+            if isinstance(e, BudgetReached):
+                cap = next(x for x in self.budget.limits if x.code == e.code).value()
+                month = today().strftime("%Y-%m")
+                self.params["cut"] = {"code": e.code, "cap": cap, "month": month}
+            self.store.update(self.id, params=self.params)
+            self.store.warn(self.id, reason)
+        self.store.update(self.id, stage="report")
+        await self.report()
+        self.count_failures()
+        warnings = self.store.research(self.id)["warnings"]
+        cut = any(w["code"].startswith(INCOMPLETE) for w in warnings)
+        self.store.event(self.id, "done")
+        return {"status": "partial" if cut else "completed", "stage": "done", "error": None,
+                "error_detail": ""}  # fmt: skip
+
+    def count_failures(self) -> None:
+        """R-34: a third of the work lost is not a complete research."""
+        read = """SELECT count(*) AS total, coalesce(sum(reason = 'analysis'), 0) AS failed
+            FROM sources WHERE research_id = ?
+            AND (status IN ('used', 'discarded') OR reason = 'analysis')"""
+        asked = """SELECT count(*) AS total, coalesce(sum(status = 'failed'), 0) AS failed
+            FROM queries WHERE research_id = ?"""
+        for code, sql in (("pages_not_analysed", read), ("queries_failed", asked)):
+            n = self.store.one(sql, self.id)
+            if n and n["failed"] * 3 > n["total"]:
+                self.store.warn(self.id, code, failed=n["failed"], total=n["total"])
+
+    def check_stop(self) -> None:
+        if self.store.value("SELECT finish_early FROM researches WHERE id = ?", self.id):
+            raise StopCollecting("stopped_by_user")
+        if time.monotonic() - self.started > MAX_RUN_S:
+            raise StopCollecting("stopped_too_long")
+
+    async def ask(
+        self,
+        role: str,
+        step: str,
+        user: str,
+        schema: dict[str, Any],
+        final: bool = False,
+        max_tokens: int = 0,
+    ) -> Any:
+        def guard(worst: float) -> AbstractContextManager[None]:
+            return self.budget.hold(worst, final)
+
+        return await self.s.ask(
+            role, step, prompts.system(self.tag), user, schema, max_tokens or MAX_TOKENS[step], guard,
+            self.id, self.r["caller"], self.r["profile_id"],
+        )  # fmt: skip
+
+    # ---- plan ----
+
+    def engines(self) -> list[str]:
+        known = [e for e in self.p.engines if e in ENGINES]
+        ready = [e for e in known if self.store.ready(ENGINES[e].connector)]
+        if not ready:
+            raise ScoutError("no_engine", ", ".join(self.p.engines), 409)
+        web = any(e in WEB for e in ready)  # one general engine is enough
+        if off := [e for e in known if e not in ready and not (web and e in WEB)]:
+            self.store.warn(self.id, "engines_off", engines=off)
+        return ready
+
+    async def plan(self) -> str:
+        r = self.r
+        engines = self.engines()
+        may_ask = bool(self.params.get("can_ask")) and not r["answer"]
+        plan = await self.ask(
+            "smart", "plan",
+            prompts.plan(r["query"], r["context"], r["answer"], self.p, engines, self.queries, self.lang, may_ask),
+            prompts.plan_schema(engines),
+        )  # fmt: skip
+        if may_ask and plan["questions_to_requester"]:
+            self.store.update(self.id, questions=plan["questions_to_requester"][:3])
+            self.store.event(self.id, "questions")
+            if r["caller"] == UI:
+                questions = " ".join(plan["questions_to_requester"][:3])
+                self.s.notifier.send("needs_input", f"/researches/{self.id}", text=questions)
+            raise NeedsInput
+        if not plan["queries"]:
+            raise LLMError("llm_bad_answer", "no query")
+        self.r["plan"] = {
+            k: v for k, v in plan.items() if k not in ("queries", "questions_to_requester")
+        }
+        self.store.update(self.id, plan=self.r["plan"], iteration=1)
+        for url in self.params.get("urls", []):
+            self.store.run(
+                "INSERT OR IGNORE INTO sources (research_id, iteration, key, url, engines, status)"
+                " VALUES (?, 1, ?, ?, '[\"requester\"]', 'selected')",
+                self.id, page_key(url), url,
+            )  # fmt: skip
+        self.add_queries(plan["queries"], 1)
+        self.store.event(self.id, "planned", queries=len(plan["queries"]))
+        return "search"
+
+    def add_queries(self, queries: list[dict[str, Any]], iteration: int) -> int:
+        """At most the volume of the profile, never the same query twice."""
+        rows = self.store.all("SELECT engine, text FROM queries WHERE research_id = ?", self.id)
+        seen = {(q["engine"], q["text"].lower()) for q in rows}
+        added = 0
+        for q in queries:
+            site = site_of(q["site"] or "")
+            if not ENGINES[q["engine"]].site_search:
+                site = ""
+            text = q["text"].strip()[:300]
+            full = f"{text} site:{site}" if site else text
+            if not text or (q["engine"], full.lower()) in seen or added == self.queries:
+                continue
+            seen.add((q["engine"], full.lower()))
+            code = q["language"][:2].lower()
+            self.store.run(
+                "INSERT INTO queries (research_id, iteration, engine, text, angle, language)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                self.id, iteration, q["engine"], full, q["angle"][:200],
+                code if code.isalpha() and len(code) == 2 else self.p.languages[0],
+            )  # fmt: skip
+            added += 1
+        return added
+
+    @property
+    def asked(self) -> str:
+        r = self.r
+        return prompts.asked(r["query"], r["context"], r["answer"], r["plan"]["understanding"])
+
+    @property
+    def iteration(self) -> int:
+        return int(self.store.value("SELECT iteration FROM researches WHERE id = ?", self.id))
+
+    # ---- search ----
+
+    async def search(self) -> str:
+        n = self.iteration
+        todo = self.store.all(
+            "SELECT * FROM queries WHERE research_id = ? AND iteration = ? AND status = 'pending'",
+            self.id, n,
+        )  # fmt: skip
+        gate = asyncio.Semaphore(4)
+
+        async def one(q: dict[str, Any]) -> None:
+            async with gate:
+                await self.one_query(q, n)
+
+        await self.together([one(q) for q in todo])
+        counts = self.store.one(
+            "SELECT count(*) AS total, sum(status = 'failed') AS failed, sum(results) AS results"
+            " FROM queries WHERE research_id = ? AND iteration = ?",
+            self.id, n,
+        )  # fmt: skip
+        assert counts is not None
+        if counts["failed"] == counts["total"]:
+            if n == 1:
+                error = self.store.value(
+                    "SELECT error FROM queries WHERE research_id = ? AND error IS NOT NULL", self.id
+                )
+                raise ScoutError("search_failed", str(error or ""), 502)
+            self.store.warn(self.id, "pass_failed", iteration=n)
+        self.store.event(self.id, "searched", iteration=n, results=counts["results"] or 0)
+        return "select"
+
+    async def one_query(self, q: dict[str, Any], iteration: int) -> None:
+        text, site = split_site(q["text"])
+        query = Query(text, site, q["language"], self.p.country, self.p.max_age_days, 10)
+        try:
+            hits = await self.s.search(
+                q["engine"], query, self.budget, self.id, self.r["caller"], self.r["profile_id"]
+            )
+        except EngineError as e:
+            self.store.run(
+                "UPDATE queries SET status = 'failed', error = ? WHERE id = ?", str(e), q["id"]
+            )
+            self.store.warn(self.id, "engine_failed", engine=q["engine"], error=e.code)
+            return
+        kept = 0
+        for rank, h in enumerate(hits):
+            if not is_web(h.url) or in_domains(h.url, self.p.excluded_domains):
+                continue
+            kept += 1
+            self.store.run(
+                """INSERT INTO sources (research_id, iteration, key, url, title, snippet, engines,
+                   angle, content, full_url, published, score)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (research_id, key) DO UPDATE SET hits = hits + 1,
+                   content = coalesce(content, excluded.content),
+                   full_url = coalesce(full_url, excluded.full_url),
+                   published = coalesce(published, excluded.published),
+                   engines = CASE WHEN instr(engines, ?) THEN engines
+                             ELSE json_insert(engines, '$[#]', ?) END""",
+                self.id, iteration, page_key(h.url), h.url, h.title[:300], h.snippet[:600],
+                json.dumps([q["engine"]]), q["angle"], h.content,
+                h.full_url if h.full_url and is_web(h.full_url) else None, h.published, rank,
+                f'"{q["engine"]}"', q["engine"],
+            )  # fmt: skip
+        self.store.run(
+            "UPDATE queries SET status = 'done', results = ? WHERE id = ?", kept, q["id"]
+        )
+
+    @staticmethod
+    async def together(jobs: list[Any]) -> None:
+        """All to the end, then the most serious error: work already paid for is kept."""
+        done = await asyncio.gather(*jobs, return_exceptions=True)
+        errors = [e for e in done if isinstance(e, BaseException)]
+        for kind in (asyncio.CancelledError, LLMError):
+            for e in errors:
+                if isinstance(e, kind):
+                    raise e
+        unexpected = [e for e in errors if not isinstance(e, BudgetReached | StopCollecting)]
+        for e in [*unexpected, *errors]:
+            raise e
+
+    # ---- choice of the pages ----
+
+    async def select(self) -> str:
+        rows = self.store.all(
+            "SELECT * FROM sources WHERE research_id = ? AND status = 'found'", self.id
+        )
+        ranked = order(rows, self.p)
+        if len(ranked) > self.pages:
+            short = ranked[: max(60, self.pages * 2)]
+            try:
+                answer = await self.ask(
+                    "fast", "select",
+                    prompts.select(self.asked, self.p, short, self.pages, self.tag),
+                    prompts.SELECT_SCHEMA,
+                )  # fmt: skip
+                numbers = dict.fromkeys(i for i in answer["chosen"] if 1 <= i <= len(short))
+                if numbers:
+                    ranked = [short[i - 1] for i in numbers]
+            except LLMError as e:
+                if e.fatal:
+                    raise
+                self.store.warn(self.id, "select_failed")
+        chosen = pick(ranked, self.pages, self.p)
+        whole = 0
+        for c in chosen:
+            # The full text of the best papers only; the abstract is enough for the others.
+            full = c["full_url"] if whole < max(3, self.pages // 3) else None
+            whole += full is not None
+            self.store.run(
+                "UPDATE sources SET status = 'selected', full_url = ? WHERE id = ?", full, c["id"]
+            )
+        self.store.event(self.id, "selected", pages=len(chosen), iteration=self.iteration)
+        return "read"
+
+    # ---- reading ----
+
+    async def read(self) -> str:
+        rows = self.store.all(
+            "SELECT * FROM sources WHERE research_id = ? AND status = 'selected' ORDER BY id",
+            self.id,
+        )
+        gate = asyncio.Semaphore(self.store.settings()["parallel_pages"])
+        batches: list[list[dict[str, Any]]] = []
+        size = 0
+        for row in rows:
+            length = len(row["content"] or "")
+            if not length or row["full_url"]:
+                continue
+            if not batches or size + length > SMALL * 2 or len(batches[-1]) == 8:
+                batches.append([])
+                size = 0
+            batches[-1].append(row)
+            size += length
+        alone = [[row] for row in rows if not row["content"] or row["full_url"]]
+
+        async def one(batch: list[dict[str, Any]]) -> None:
+            async with gate:
+                self.check_stop()
+                await self.read_batch(batch)
+
+        await self.together([one(b) for b in [*batches, *alone]])
+        self.store.event(self.id, "read", iteration=self.iteration, used=self.used())
+        return "gaps"
+
+    def used(self) -> int:
+        return int(
+            self.store.value(
+                "SELECT count(*) FROM sources WHERE research_id = ? AND status = 'used'", self.id
+            )
+        )
+
+    async def read_batch(self, batch: list[dict[str, Any]]) -> None:
+        for source in batch:
+            try:
+                await self.fetch(source)
+            except ReadError as e:
+                self.fail_source(source["id"], e.reason)
+                return
+        await self.analyse(batch)
+
+    async def fetch(self, source: dict[str, Any]) -> None:
+        """The text to analyse, and how it was read (R-42)."""
+        paper = source["content"]
+        if paper:
+            source["via"], source["text"] = "engine", paper[: SMALL * 4]
+            source["partial"] = "abstract" if "\nAbstract: " in paper else None
+            if not source["full_url"]:
+                return
+            try:
+                page = await self.s.read(source["full_url"], self.p.cache_days)
+            except ReadError:
+                return
+            if len(page.text) < 2 * len(paper):
+                return
+            head = f"{paper}\n\nFULL TEXT\n"
+        else:
+            page = await self.s.read(source["url"], self.p.cache_days)
+            head = ""
+            source["title"] = source["title"] or page.title
+            source["published"] = source["published"] or page.published
+        limit = self.store.settings()["page_chars"]
+        text, cut = best_passages(page.text, self.words(), limit)
+        source["text"], source["via"] = head + text, page.via
+        source["partial"] = "archived" if page.via == "wayback" else "excerpts" if cut else None
+
+    def words(self) -> str:
+        """What is looked for, in the languages of the queries too."""
+        queries = self.store.all("SELECT text FROM queries WHERE research_id = ?", self.id)
+        plan = self.r["plan"]
+        return " ".join([self.r["query"], *plan["sub_questions"], *(q["text"] for q in queries)])
+
+    async def analyse(self, batch: list[dict[str, Any]]) -> None:
+        try:
+            answer = await self.ask(
+                "fast", "read",
+                prompts.read(self.asked, self.r["plan"], self.p, batch, self.lang, self.tag),
+                prompts.read_schema(self.p),
+            )  # fmt: skip
+        except LLMError as e:
+            if e.fatal:
+                raise
+            if len(batch) > 1 and e.code in ("llm_bad_answer", "llm_rejected", "llm_refused"):
+                half = len(batch) // 2  # one page may be the cause, or the answer too long
+                await self.analyse(batch[:half])
+                await self.analyse(batch[half:])
+                return
+            self.last_error = e
+            for source in batch:
+                self.fail_source(source["id"], "analysis")
+            self.store.warn(self.id, "analysis_failed", error=e.code)
+            return
+        found = {a["page"]: a for a in answer["pages"]}
+        for number, source in enumerate(batch, 1):
+            if number in found:
+                self.keep(source, found[number])
+            else:
+                self.fail_source(source["id"], "analysis")
+
+    def fail_source(self, source_id: int, reason: str) -> None:
+        self.store.run(
+            "UPDATE sources SET status = 'failed', reason = ? WHERE id = ?", reason, source_id
+        )
+
+    def keep(self, source: dict[str, Any], a: dict[str, Any]) -> None:
+        relevance = min(100, max(0, a["relevance"]))
+        extract = a["extract"].strip()
+        useful = relevance >= RELEVANT and bool(extract)
+        number = None
+        if useful:
+            number = 1 + int(
+                self.store.value(
+                    "SELECT coalesce(max(number), 0) FROM sources WHERE research_id = ?", self.id
+                )
+            )
+        self.store.run(
+            """UPDATE sources SET status = ?, reason = ?, via = ?, partial = ?, title = ?, extract = ?,
+               relevance = ?, trust = ?, trust_reason = ?, kind = ?, bias = ?, leads = ?,
+               published = ?, number = ? WHERE id = ?""",
+            "used" if useful else "discarded", None if useful else "irrelevant", source["via"], source["partial"],
+            source["title"][:300], extract, relevance, min(100, max(0, a["trust"])),
+            a["trust_reason"], a["kind"][:60], json.dumps(a["bias"], ensure_ascii=False),
+            json.dumps(a["leads"][:3], ensure_ascii=False), a["published"] or source["published"],
+            number, source["id"],
+        )  # fmt: skip
+        if not useful or not self.p.records:
+            return
+        for raw in a["records"][:40]:
+            data, unverified = rec.clean(raw, self.p.records, source["text"])
+            if rec.useful(data, self.p.records):
+                self.store.run(
+                    "INSERT INTO records (research_id, source_id, data, unverified) VALUES (?, ?, ?, ?)",
+                    self.id, source["id"], json.dumps(data, ensure_ascii=False), json.dumps(unverified),
+                )  # fmt: skip
+
+    # ---- next pass ----
+
+    async def gaps(self) -> str:
+        n = self.iteration
+        if not self.used():
+            self.nothing_used(n)
+        if n >= self.passes:
+            return "report"
+        engines = self.engines()
+        leads = [
+            lead
+            for row in self.store.all(
+                "SELECT leads FROM sources WHERE research_id = ? AND iteration = ?", self.id, n
+            )
+            for lead in json.loads(row["leads"])
+        ]
+        done = self.store.all("SELECT engine, text FROM queries WHERE research_id = ?", self.id)
+        answer = await self.ask(
+            "smart", "gaps",
+            prompts.gaps(
+                self.asked, self.r["plan"], self.p, engines, self.queries, self.digest(DIGEST // 2),
+                [f"{q['engine']}: {q['text']}" for q in done], list(dict.fromkeys(leads))[:40],
+                self.lang, self.tag,
+            ),
+            prompts.gaps_schema(engines),
+        )  # fmt: skip
+        self.store.run(
+            "INSERT OR REPLACE INTO syntheses VALUES (?, ?, ?)", self.id, n,
+            json.dumps({k: answer[k] for k in ("known", "gaps", "enough")}, ensure_ascii=False),
+        )  # fmt: skip
+        if answer["enough"] or not self.add_queries(answer["queries"], n + 1):
+            self.store.event(self.id, "enough", iteration=n)
+            return "report"
+        self.store.update(self.id, iteration=n + 1)
+        self.store.event(self.id, "next_pass", iteration=n + 1)
+        return "search"
+
+    def nothing_used(self, iteration: int) -> None:
+        """R-41: no report without a source. A later pass may still find some."""
+        if self.store.value(
+            "SELECT 1 FROM sources WHERE research_id = ? AND reason = 'analysis'", self.id
+        ):
+            raise self.last_error or LLMError("llm_bad_answer", "no page could be analysed")
+        if iteration >= self.passes:
+            raise ScoutError("nothing_found", status=404)
+
+    # ---- report ----
+
+    def digest(self, room: int) -> str:
+        """The numbered sources, the best first, as many as fit."""
+        return sources_digest(self.store, self.id, room)
+
+    async def report(self) -> None:
+        if not self.used():
+            for w in self.store.research(self.id)["warnings"]:
+                if w["code"].startswith(("budget", "stopped")):  # the true reason
+                    raise ScoutError(w["code"], status=409)
+            self.nothing_used(self.passes)
+            raise ScoutError("nothing_found", status=404)
+        table = (await self.group())[:TABLE]
+        warnings = self.store.research(self.id)["warnings"]
+        cut = any(w["code"].startswith(("budget", "stopped")) for w in warnings)
+
+        def text(room: int) -> str:
+            return prompts.report(
+                self.r["query"], self.r["context"], self.r["answer"], self.r["plan"], self.p,
+                self.digest(room), table, cut, self.lang, self.tag, self.previous(),
+            )  # fmt: skip
+
+        prompt = text(self.affordable())
+        log.info("research %s: report from ~%d tokens", self.id, estimate_tokens(prompt))
+        known = {
+            r["number"]
+            for r in self.store.all(
+                "SELECT number FROM sources WHERE research_id = ? AND number IS NOT NULL", self.id
+            )
+        }
+        for attempt in range(2):
+            try:
+                answer = await self.ask(
+                    "smart", "report", prompt, prompts.REPORT_SCHEMA, final=True
+                )
+            except BudgetReached:  # the first answer did not fit, a longer one costs too much
+                brief = "\n\nBe brief: the whole answer in less than 1200 words."
+                answer = await self.ask(
+                    "smart", "report", text(SMALLEST) + brief, prompts.REPORT_SCHEMA, True, SHORT
+                )
+            report, removed = check_report(answer, known)
+            if report["findings"]:
+                break
+            if attempt:  # R-33b
+                raise LLMError("llm_bad_answer", "no finding with a source")
+            prompt += "\n\nEvery finding must cite at least one [number] of the list above."
+        if removed:
+            self.store.warn(self.id, "findings_removed", count=removed)
+        self.store.update(self.id, report=report)
+
+    def affordable(self) -> int:
+        """R-03: characters of sources that the money left allows, a second attempt included if
+        that still leaves enough to say something."""
+        room = self.budget.room()
+        best = DIGEST
+        if room is not None:
+            room -= self.short_cost()
+            for tries in (2, 1):
+                best = DIGEST
+                while best > SMALLEST and self.report_cost(self.fixed + best) * tries > room:
+                    best -= 5000
+                if best > SMALLEST:
+                    break
+        return best
+
+    def previous(self) -> str:
+        """The last report of the watch, to say what changed."""
+        before = self.params.get("previous")
+        if not before or not self.store.value("SELECT 1 FROM researches WHERE id = ?", before):
+            return ""
+        r = self.store.research(before)
+        if not r["report"]:
+            return ""
+        report = r["report"]
+        text = "\n".join([report["answer"], *(f"- {f['text']}" for f in report["findings"])])
+        table = data_lines(self.store, r, TABLE // 4)
+        text = fix_citations(f"Date: {iso(r['created_at'])}\n{text}", set())
+        return (text[: TABLE // 4] + (f"\nDATA THEN:\n{table}" if table else ""))[: TABLE // 2]
+
+    async def group(self) -> str:
+        """The data table for the report, with the similar records grouped if the profile asks."""
+        spec = self.p.records
+        if spec is None:
+            return ""
+        rows = research_records(self.store, self.id, self.p)
+        if not rows:
+            return ""
+        if not spec.group or len(rows) < 3:
+            return data_lines(self.store, self.store.research(self.id), TABLE)
+        # Every source in turn: if the money runs out, what is grouped is still a fair sample.
+        rank: Counter[int] = Counter()
+        turns = []
+        for i, row in enumerate(rows):
+            turns.append((rank[row["source_id"]], i))
+            rank[row["source_id"]] += 1
+        rows = [rows[i] for _, i in sorted(turns)]
+        # From here only the report itself is set aside.
+        fixed_cost = self.report_cost(self.fixed + SMALLEST) + self.short_cost()
+        self.budget.set_aside(min(self.budget.reserve, fixed_cost))
+        made: dict[str, dict[str, Any]] = {}
+        done = 0
+        for start in range(0, len(rows), BATCH):
+            batch = rows[start : start + BATCH]
+            try:
+                answer = await self.ask(
+                    "fast", "group",
+                    prompts.group(
+                        self.asked, spec, [prompts.compact(r["data"])[:LINE] for r in batch],
+                        [g["title"] for g in made.values()], self.lang, self.tag,
+                    ),
+                    prompts.GROUP_SCHEMA,
+                )  # fmt: skip
+            except (LLMError, BudgetReached) as e:
+                if isinstance(e, LLMError) and e.fatal:
+                    raise
+                if done:
+                    break
+                self.store.warn(self.id, "group_failed")
+                return data_lines(self.store, self.store.research(self.id), TABLE)
+            taken: set[int] = set()
+            for g in answer["groups"]:
+                mine = [
+                    i for i in dict.fromkeys(g["items"]) if 1 <= i <= len(batch) and i not in taken
+                ]
+                if not mine:
+                    continue
+                taken.update(mine)
+                group = made.setdefault(fold(g["title"]).strip(), {**g, "rows": []})
+                group["rows"] += [batch[i - 1] for i in mine]
+            done = start + len(batch)
+        if done < len(rows):
+            self.store.warn(self.id, "group_partial", done=done, total=len(rows))
+        return self.save_groups(list(made.values()), done, len(rows))
+
+    def save_groups(self, groups: list[dict[str, Any]], done: int, total: int) -> str:
+        """Counted here, never by the model. The table for the report, most frequent first."""
+        self.store.run("UPDATE records SET group_id = NULL WHERE research_id = ?", self.id)
+        self.store.run("DELETE FROM groups WHERE research_id = ?", self.id)
+        blocks = []
+        for g in groups:
+            cur = self.store.run(
+                "INSERT INTO groups (research_id, title, summary) VALUES (?, ?, ?)",
+                self.id, g["title"], g["summary"],
+            )  # fmt: skip
+            for row in g["rows"]:
+                self.store.run(
+                    "UPDATE records SET group_id = ? WHERE id = ?", cur.lastrowid, row["id"]
+                )
+            sources = {n for row in g["rows"] for n in (row["number"], *row["also"])}
+            samples = "\n".join(
+                f"  [{row['number']}] {prompts.compact(row['data'])[:LINE]}"
+                for row in g["rows"][:5]
+            )
+            blocks.append(
+                (len(sources), f"- {g['title']}: {len(g['rows'])} items from {len(sources)} "
+                 f"sources. {g['summary']}\n{samples}")
+            )  # fmt: skip
+        blocks.sort(key=lambda x: -x[0])
+        head = f"Counted on {done} items out of {total}, a sample.\n" if done < total else ""
+        text = head + "\n".join(text for _, text in blocks)
+        return text if len(text) <= TABLE else text[:TABLE].rsplit("\n", 1)[0]
+
+
+def sources_digest(store: Any, research_id: str, room: int) -> str:
+    rows = store.all(
+        "SELECT * FROM sources WHERE research_id = ? AND status = 'used'"
+        " ORDER BY relevance * trust DESC, number",
+        research_id,
+    )
+    out: list[str] = []
+    for r in rows:
+        bias = json.loads(r["bias"])
+        text = (
+            f"[{r['number']}] {r['title']} | {domain_of(r['url'])} | {r['published'] or 'no date'} | "
+            f"trust {r['trust']}/100, {r['kind']}{' | bias: ' + ', '.join(bias) if bias else ''}"
+            f"{' | ' + prompts.READ_AS[r['partial']] if r['partial'] else ''}\n{r['extract']}"
+        )
+        if room < len(text):
+            break
+        room -= len(text)
+        out.append(text)
+    return "\n\n".join(out)
+
+
+def data_lines(store: Any, r: dict[str, Any], room: int) -> str:
+    """The table of a research for a prompt, the first rows as many as fit."""
+    out = []
+    for row in research_records(store, r["id"], Profile.model_validate(r["profile"])):
+        numbers = "".join(f"[{n}]" for n in (row["number"], *row["also"]))
+        line = f"{numbers} {prompts.compact(row['data'])[:LINE]}"
+        if row["unverified"]:
+            line += f" (unverified: {', '.join(row['unverified'])})"
+        for key, lacking in row["missing"].items():
+            line += f" ({key} without: {', '.join(lacking)}, not given)"
+        room -= len(line) + 1
+        if room < 0:
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+def research_records(store: Any, research_id: str, profile: Profile) -> list[dict[str, Any]]:
+    """R-12, R-13: without duplicates, sorted as the profile asks, most trusted sources first."""
+    if profile.records is None:
+        return []
+    rows = store.all(
+        """SELECT r.id, r.source_id, r.data, r.unverified, r.group_id, s.number, s.url, s.title, s.trust
+           FROM records r JOIN sources s ON s.id = r.source_id WHERE r.research_id = ?
+           ORDER BY s.trust DESC, r.id""",
+        research_id,
+    )
+    for r in rows:
+        r["data"] = json.loads(r["data"])
+        r["unverified"] = json.loads(r["unverified"])
+    rows = rec.arrange(rows, profile.records)
+    for r in rows:  # after the duplicates have completed each other
+        r["missing"] = rec.missing_parts(r["data"], profile.records)
+    return rows

@@ -1,0 +1,74 @@
+# Scout
+
+Self-hosted research tool for AI agents: ask a question over MCP, get a sourced report. Each kind of research has its own profile, because finding the best price is not done like reviewing the scientific literature.
+
+## Features
+- **Research in several passes**: plan, search, reading of the pages, review of what is missing, new pass, report.
+- **Profiles**: method, keywords, engines, favourite sites, volume and data table. Eleven are ready (best price, customer reviews, pain points, academic, market, news...), all editable, and you can create yours.
+- **Engines**: SearXNG, Google through Serper, Perplexity, Reddit, Hacker News, Stack Exchange, GitHub, App Store, Wikipedia, OpenAlex, Semantic Scholar, Europe PMC, Crossref, arXiv.
+- **Checked results**: a statement without a source is removed; figures and quotes are looked up again in the page, and marked when they are not found.
+- **Watches**: a research done again every day, week or month; each report says what changed. A run that fails is tried again.
+- **Alerts**: a JSON POST to the address of your choice when a watch ends or fails, when a question waits, when the monthly cap is near.
+- **Projects**: a label finds the researches and the costs of each of your projects.
+- **Spending caps** per research, month, token and project, checked before each paid call, or unlimited.
+- **Access**: one token per agent, read or write, with an optional end date and cap; it can be changed, renewed or revoked.
+- Any OpenAI-compatible provider for the two AI models: a cheap one reads the pages, a strong one plans and writes.
+- Interface in French and English, phone and computer.
+
+## Install
+See [`install/docker-compose.yml`](install/docker-compose.yml): one container, two ports, one data folder owned by `1000:1000`.
+
+| Port | Use |
+|---|---|
+| 4640 | Admin interface and REST API, e.g. `https://scout.example.test` |
+| 4641 | MCP server, e.g. `https://scout-mcp.example.test` |
+
+With a reverse proxy, allow requests of at least 120 seconds on both addresses. The interface shows the address of the MCP server by adding `-mcp` to its own name.
+
+First launch: the one-time code to create the password is written in the container logs. Then follow the three steps of the home page: AI models, a web search engine, a token.
+
+Update: `docker compose pull && docker compose up -d`. A research in progress goes on where it was.
+
+| Variable | Use |
+|---|---|
+| `SCOUT_SECRET_KEY` | Encrypts the API keys stored in the database (`openssl rand -hex 32`). Keep it. |
+| `SCOUT_SECURE_COOKIES` | `true` behind HTTPS (default), `false` for plain HTTP |
+| `SCOUT_DATA_DIR` | Data folder (default `/data`) |
+
+If your own services (SearXNG, AI gateway...) have a certificate signed by a private authority, put its certificate (PEM) in the data folder, named `ca.crt`. Forgotten password: `docker exec scout scout reset-password`, then restart.
+
+## Back up
+Save the data folder, and keep `SCOUT_SECRET_KEY` elsewhere. Every day Scout writes a whole copy of its database in `backup/scout.db`: it is never replaced by a new, empty database. To restore it, stop the container, put it in place of `scout.db`, delete `scout.db-wal` and `scout.db-shm`, start.
+
+## Connect an agent
+```sh
+claude mcp add --transport http scout https://scout-mcp.example.test/ --header "Authorization: Bearer YOUR_TOKEN"
+```
+Main tools: `list_profiles`, `start_research`, `get_research`, `get_report`, `get_records`, `ask_research`, `list_researches`, `list_watches`, `quick_search`, `read_page`.
+
+## Limits
+- Quality depends on the two models chosen and on the engines connected: at least one web engine is needed.
+- Browserless opens pages in a real browser: Scout makes it refuse private addresses, but keep it on a network that cannot reach your other services.
+- When a provider gives no usage figures, or a call is cut, its cost is estimated on the high side.
+- Sites that block robots need Browserless; pages behind a login or a paywall are not read.
+
+## Development
+Python 3.12 (FastAPI, SQLite), React, Vite, TypeScript, Tailwind CSS.
+
+```sh
+uv sync
+cd web && pnpm install && pnpm build && cd ..
+uv run python tests/fake_app.py --port 4648 --data data/fake --seed   # invented data, no network
+SCOUT_SECURE_COOKIES=false uv run scout serve --port 4640 --mcp-port 4641
+```
+
+Front with hot reload on port 4642: `cd web && pnpm dev`.
+
+## Checks
+```sh
+uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+cd web && pnpm check && pnpm build && e2e/run.sh
+```
+
+## License
+MIT

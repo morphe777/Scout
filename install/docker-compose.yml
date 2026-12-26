@@ -1,0 +1,27 @@
+# Scout: production stack (Portainer or docker compose).
+# Before the first start:
+#   1. create the data folder, owned by 1000:1000 (it holds the SQLite database scout.db);
+#      in Portainer, write its absolute path instead of ./data;
+#   2. generate SCOUT_SECRET_KEY: openssl rand -hex 32. Keep it: without it the API keys saved
+#      in the app can no longer be read;
+#   3. if your own services have a certificate signed by a private authority, put the certificate
+#      of this authority (PEM) in the data folder, named ca.crt.
+# First launch: the one-time code to create the password is written in the container logs.
+services:
+  scout:
+    image: morphe777/scout:latest
+    container_name: scout
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "1000:1000"
+    ports:
+      - "4640:4640" # admin interface and REST API, e.g. scout.example.test
+      - "4641:4641" # MCP server, e.g. scout-mcp.example.test
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: Europe/Paris
+      # Encrypts the API keys stored in the database.
+      SCOUT_SECRET_KEY: ${SCOUT_SECRET_KEY:?openssl rand -hex 32}
+      # true behind an HTTPS reverse proxy; false for plain HTTP on a trusted network.
+      SCOUT_SECURE_COOKIES: ${SCOUT_SECURE_COOKIES:-true}

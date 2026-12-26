@@ -1,0 +1,207 @@
+"""What a research needs around it: clients, models, engines, caps. One per process."""
+
+import asyncio
+import json
+import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import Any
+
+import httpx
+
+from scout.config import Settings
+from scout.domain.budget import Budget, Hold, Limit, effective_cap
+from scout.domain.clock import absolute, now
+from scout.domain.errors import EngineError, ScoutError
+from scout.engines.base import Hit, Pace, Query, Service
+from scout.engines.registry import ENGINES
+from scout.llm import LLM, Model, Usage
+from scout.net import service_client, web_client
+from scout.notify import Notifier
+from scout.reader import Page, Reader
+from scout.store import Store
+
+ROLES = {"fast": "fast_model", "smart": "smart_model"}
+UI = "admin"  # the person, in the interface
+
+
+class Services:
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        client: httpx.AsyncClient | None = None,
+        web: httpx.AsyncClient | None = None,
+        pause: float = 2.0,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.client = client or service_client(settings.ca_file)
+        self.web = web or web_client()
+        self.llm = LLM(self.client, pause)
+        self.pace = Pace()
+        self.reader = Reader(self.web, self.service)
+        self.month_hold = Hold()
+        self.holds: dict[tuple[str, str], Hold] = {}
+        self.notifier = Notifier(store, self.client)
+        self._gates: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+    async def close(self) -> None:
+        await self.client.aclose()
+        await self.web.aclose()
+
+    def service(self, connector_id: str) -> Service | None:
+        if not self.store.ready(connector_id):
+            return None
+        return Service(self.client, self.store.connector(connector_id)["config"])
+
+    # ---- models ----
+
+    def model(self, role: str) -> Model:
+        choice = self.store.settings()[ROLES[role]]
+        if choice is None:
+            raise ScoutError("llm_not_set", role, 409)
+        return self.build_model(choice)
+
+    def build_model(self, choice: dict[str, Any]) -> Model:
+        p = self.store.provider(choice["provider_id"])
+        if not p["free"] and None in (choice.get("input_usd"), choice.get("output_usd")):
+            raise ScoutError("price_needed", choice["model"], 409)  # R-02: no price, no cap
+        places = max(1, p["max_parallel"])
+        gate = self._gates.setdefault((p["id"], places), asyncio.Semaphore(places))
+        return Model(
+            provider=p["name"], base_url=p["base_url"], api_key=p["api_key"],
+            model=choice["model"], input_usd=choice.get("input_usd"),
+            output_usd=choice.get("output_usd"), free=bool(p["free"]), timeout_s=p["timeout_s"],
+            gate=gate, rate=self.store.settings()["usd_eur"],
+        )  # fmt: skip
+
+    # ---- caps ----
+
+    def shared_limits(self, caller: str, project: str = "") -> list[Limit]:
+        """R-01: the month of the app, of the token and of the project."""
+        store = self.store
+        limits = [
+            Limit(
+                "budget_month",
+                lambda: store.settings()["month_cap_eur"],
+                self.store.month_spent,
+                self.month_hold,
+            )
+        ]
+        if caller != UI:
+            limits.append(
+                Limit(
+                    "budget_token",
+                    lambda: store.value("SELECT month_cap_eur FROM tokens WHERE name = ?", caller),
+                    lambda: store.month_spent(caller=caller),
+                    self.holds.setdefault(("token", caller), Hold()),
+                )
+            )
+        if project:
+            limits.append(
+                Limit(
+                    "budget_project",
+                    lambda: store.value(
+                        "SELECT month_cap_eur FROM projects WHERE name = ?", project
+                    ),
+                    lambda: store.month_spent(project=project),
+                    self.holds.setdefault(("project", project), Hold()),
+                )
+            )
+        return limits
+
+    def budget(self, r: dict[str, Any], params: dict[str, Any] | None = None) -> Budget:
+        """params: those of the research, or the ones about to replace them."""
+        params = params or r["params"]
+        own = params.get("max_cost_eur")
+
+        def cap() -> float | None:
+            if params.get("cap_by_person"):  # R-04
+                return own
+            return effective_cap(self.store.settings()["research_cap_eur"], own)
+
+        spent = lambda: self.store.spent(r["id"])  # noqa: E731
+        return Budget(
+            [Limit("budget_research", cap, spent), *self.shared_limits(r["caller"], r["project"])]
+        )
+
+    # ---- calls, always recorded with their cost ----
+
+    async def ask(
+        self,
+        role: str,
+        step: str,
+        system: str,
+        user: str,
+        schema: dict[str, Any],
+        max_tokens: int,
+        guard: Callable[[float], AbstractContextManager[None]],
+        research_id: str | None = None,
+        caller: str = UI,
+        profile_id: str = "",
+    ) -> Any:
+        model = self.model(role)
+
+        def record(usage: Usage) -> None:
+            self.store.record_call(
+                research_id=research_id, caller=caller, profile_id=profile_id, kind="llm",
+                service=model.provider, model=model.model, step=step,
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                cost_eur=usage.cost_eur, ms=usage.ms, error=usage.error,
+                estimated=int(usage.estimated),
+            )  # fmt: skip
+
+        return await self.llm.ask(model, system, user, schema, max_tokens, record, guard)
+
+    async def search(
+        self,
+        engine_id: str,
+        query: Query,
+        budget: Budget,
+        research_id: str | None = None,
+        caller: str = UI,
+        profile_id: str = "",
+    ) -> list[Hit]:
+        engine = ENGINES[engine_id]
+        service = self.service(engine.connector)
+        if service is None:
+            raise EngineError("engine_off")
+        price = self.store.connector(engine.connector)["cost_usd"] * engine.units
+        cost = price * self.store.settings()["usd_eur"]
+        with budget.hold(cost):
+            await self.pace.wait(engine)
+            started = time.monotonic()
+            error: str | None = None
+            try:
+                hits = await engine.search(service, query)
+                for h in hits:
+                    h.published = absolute(h.published)
+                return hits
+            except EngineError as e:
+                error = str(e)
+                raise
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError, SyntaxError) as e:
+                # The service changed its answer: a clear failure of this engine, not of the run.
+                error = f"engine_error: unexpected answer ({type(e).__name__})"
+                raise EngineError("engine_error", "unexpected answer") from e
+            finally:
+                self.store.record_call(
+                    research_id=research_id, caller=caller, profile_id=profile_id, kind="search",
+                    service=engine_id, cost_eur=0 if error else cost,
+                    ms=int((time.monotonic() - started) * 1000), error=error,
+                )  # fmt: skip
+
+    async def read(self, url: str, max_days: int | None = None) -> Page:
+        """From the cache if the page was read recently (max_days = 0: always read again)."""
+        days = self.store.settings()["cache_days"]
+        if max_days is not None:
+            days = min(days, max_days)
+        row = self.store.one("SELECT * FROM pages WHERE url = ?", url)
+        if row and row["at"] > now() - days * 86400:
+            return Page(**json.loads(row["data"]))
+        page = await self.reader.read(url)
+        if self.store.settings()["cache_days"]:
+            data = json.dumps(page.__dict__, ensure_ascii=False)
+            self.store.run("INSERT OR REPLACE INTO pages VALUES (?, ?, ?)", url, now(), data)
+        return page

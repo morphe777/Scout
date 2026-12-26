@@ -1,0 +1,216 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const PASSWORD = "correct horse battery staple";
+
+async function login(page: Page, path = "/") {
+  await page.goto(path);
+  await page.getByLabel("Mot de passe", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Se connecter" }).click();
+  await expect(page.getByText(/^Scout \d+\.\d+\.\d+ · /)).toBeVisible();
+}
+
+const noOverflow = (page: Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+test.describe
+  .serial("key path", () => {
+    test("first launch: password, models, engine", async ({ page }, info) => {
+      test.skip(info.project.name !== "desktop", "the setup runs once");
+      await page.goto("/");
+      await page.getByLabel("Code à usage unique").fill(process.env.E2E_SETUP_CODE ?? "");
+      await page.getByLabel("Mot de passe", { exact: true }).fill(PASSWORD);
+      await page.getByLabel("Confirmer le mot de passe").fill(PASSWORD);
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { name: "Mise en route" })).toBeVisible();
+
+      await page.getByRole("link", { name: "Administration" }).click();
+      await page.getByRole("button", { name: "Ajouter un fournisseur" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Nom").fill("Fake");
+      await dialog.getByLabel("Adresse de l'API").fill("http://llm.example.test/v1");
+      await dialog.getByLabel("Clé d'API").fill("sk-fake");
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(dialog).toBeHidden();
+      for (const [name, model, price] of [
+        ["Modèle rapide", "fast-1", "0,1"],
+        ["Modèle puissant", "smart-1", "3"],
+      ]) {
+        const form = page.locator("form", { has: page.getByRole("heading", { name }) });
+        await expect(form.getByText("2 modèles proposés par le fournisseur")).toBeVisible();
+        await form.getByLabel("Modèle", { exact: true }).fill(model);
+        // The price of the provider is filled in.
+        await expect(form.getByLabel("Prix en entrée", { exact: true })).toHaveValue(price);
+        await form.getByRole("button", { name: "Enregistrer" }).click();
+        await expect(form.getByText("Enregistré", { exact: true })).toBeVisible();
+        await form.getByRole("button", { name: "Tester" }).click();
+        await expect(form.getByText(/Ça marche/)).toBeVisible();
+      }
+
+      await page.getByRole("link", { name: "Moteurs", exact: true }).click();
+      await expect(page.getByText(/Aucun moteur web n'est prêt/)).toBeVisible();
+      await page.getByRole("button", { name: "Réglages de SearXNG" }).click();
+      await page.getByLabel("Adresse").fill("http://searxng.example.test");
+      await page.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(page.getByText(/Aucun moteur web n'est prêt/)).toBeHidden();
+      await page.getByRole("button", { name: "Tester" }).click();
+      await expect(page.getByText("Ça marche : 3 résultats.")).toBeVisible();
+    });
+
+    test("spending cap: a figure, then unlimited", async ({ page }) => {
+      await login(page, "/administration");
+      const card = page.locator("form", { has: page.getByLabel("Par mois", { exact: true }) });
+      const unlimited = card.getByRole("switch", { name: "Illimité" }).nth(1);
+      await unlimited.click();
+      await card.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(card.getByText("Enregistré", { exact: true })).toBeVisible();
+      await page.reload();
+      await expect(unlimited).toBeChecked();
+      await expect(card.getByLabel("Par mois", { exact: true })).toBeDisabled();
+      await unlimited.click();
+      await card.getByLabel("Par mois", { exact: true }).fill("12,5");
+      await card.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(card.getByText("Enregistré", { exact: true })).toBeVisible();
+      await page.goto("/spending");
+      await expect(page.getByText("sur un plafond de 12,50 €")).toBeVisible();
+    });
+
+    test("a research, from the request to the sources", async ({ page }) => {
+      await login(page);
+      await page
+        .getByLabel("Que veux-tu savoir ?")
+        .fill("Where to buy the Widget X200 at the best price?");
+      await page
+        .getByLabel("Profil de recherche", { exact: true })
+        .selectOption({ label: "Meilleur prix" });
+      expect(await noOverflow(page)).toBe(true);
+      await page.getByRole("button", { name: "Lancer la recherche" }).click();
+      await expect(page.getByText("En cours", { exact: true })).toBeVisible();
+      await expect(page.getByText("Terminée")).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText("Cheap shop has the lowest price.")).toBeVisible();
+      expect(await noOverflow(page)).toBe(true);
+
+      await page.getByRole("button", { name: "Voir la source 1", exact: true }).first().click();
+      await expect(page.getByRole("dialog").getByText("Fiabilité")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toBeHidden();
+
+      await page.getByRole("tab", { name: /Offres/ }).click();
+      const download = page.waitForEvent("download");
+      await page.getByRole("link", { name: "CSV" }).click();
+      expect((await download).suggestedFilename()).toMatch(/\.csv$/);
+
+      await page.getByRole("tab", { name: "Rapport" }).click();
+      await page.getByLabel("Ta question").fill("Which one is the fastest?");
+      await page.getByRole("button", { name: "Demander" }).click();
+      await expect(page.getByText("Which one is the fastest?")).toBeVisible();
+
+      await page.getByRole("button", { name: "Supprimer" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Supprimer" }).click();
+      await expect(page.getByRole("heading", { name: "Recherches" })).toBeVisible();
+    });
+
+    test("a cap too low, then raised", async ({ page }, info) => {
+      await login(page);
+      await page.getByLabel("Que veux-tu savoir ?").fill("Widget X200, cheapest");
+      await page
+        .getByLabel("Profil de recherche", { exact: true })
+        .selectOption({ label: "Meilleur prix" });
+      await page.getByRole("button", { name: "Contexte et options" }).click();
+      await page.getByLabel("Projet", { exact: true }).fill(`Atelier ${info.project.name}`);
+      await page.getByRole("switch", { name: /^(Illimité|Plafond général)/ }).click();
+      await page.getByLabel("Plafond de cette recherche", { exact: true }).fill("0,0001");
+      await page.getByRole("button", { name: "Lancer la recherche" }).click();
+      await expect(page.getByText("Échec")).toBeVisible();
+      await page.getByRole("button", { name: "Reprendre" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Plafond de cette recherche", { exact: true }).fill("1");
+      await dialog.getByRole("button", { name: "Reprendre" }).click();
+      await expect(page.getByText("Terminée")).toBeVisible({ timeout: 20_000 });
+      await page.goto("/researches");
+      await page
+        .getByLabel("Projet", { exact: true })
+        .selectOption({ label: `Atelier ${info.project.name}` });
+      await expect(page.getByText("1 sur 1")).toBeVisible();
+    });
+
+    test("a watch: created, run, paused, deleted", async ({ page }, info) => {
+      const name = `Prix ${info.project.name}`;
+      await login(page, "/watches");
+      await page.getByRole("button", { name: "Nouvelle veille" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Nom").fill(name);
+      await dialog.getByLabel("Que veux-tu savoir ?").fill("Best price for the Widget X200");
+      await dialog
+        .getByLabel("Profil de recherche", { exact: true })
+        .selectOption({ label: "Meilleur prix" });
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(dialog).toBeHidden();
+      expect(await noOverflow(page)).toBe(true);
+      await page.getByRole("button", { name: "Lancer maintenant" }).click();
+      await expect(page.getByText("Terminée")).toBeVisible({ timeout: 20_000 });
+      await page.goto("/watches");
+      await page.getByRole("switch", { name: `Activer la veille ${name}` }).click();
+      await expect(page.getByText("En pause")).toBeVisible();
+      await page.getByRole("button", { name: "Supprimer" }).click();
+      await dialog.getByRole("button", { name: "Supprimer" }).click();
+      await expect(page.getByText(name)).toHaveCount(0);
+    });
+
+    test("a token: shown once, then revoked", async ({ page }, info) => {
+      const name = `Agent ${info.project.name}`;
+      await login(page, "/access");
+      await page.getByRole("button", { name: "Nouveau jeton" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Nom").fill(name);
+      await dialog.getByRole("button", { name: "Créer le jeton" }).click();
+      const token = (await dialog.locator("pre").first().innerText()).trim();
+      const me = (t: string) =>
+        page.request.fetch("/api/me", { headers: { Authorization: `Bearer ${t}` } });
+      expect((await me(token)).status()).toBe(200);
+      expect(await noOverflow(page)).toBe(true);
+      await dialog.getByRole("button", { name: "J'ai copié le jeton" }).click();
+      await expect(page.getByText(token)).toHaveCount(0);
+      await page.getByRole("button", { name: `Modifier ${name}` }).click();
+      await dialog.getByText("Lire", { exact: true }).click();
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(dialog).toBeHidden();
+      expect((await (await me(token)).json()).access).toBe("read");
+      await page.getByRole("button", { name: `Renouveler ${name}` }).click();
+      await dialog.getByRole("button", { name: "Renouveler" }).click();
+      await expect(dialog.getByText("Jeton créé")).toBeVisible();
+      const renewed = (await dialog.locator("pre").first().innerText()).trim();
+      expect((await me(token)).status()).toBe(401);
+      expect((await me(renewed)).status()).toBe(200);
+      await dialog.getByRole("button", { name: "J'ai copié le jeton" }).click();
+      await page.getByRole("button", { name: `Révoquer ${name}` }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Révoquer" }).click();
+      await expect(page.getByText(name)).toHaveCount(0);
+      expect((await me(renewed)).status()).toBe(401);
+    });
+
+    test("a profile: copied, changed, deleted", async ({ page }, info) => {
+      const name = `Vinyles ${info.project.name}`;
+      await login(page, "/profiles/best_price");
+      await page.getByRole("link", { name: "Dupliquer" }).click();
+      await expect(page.getByLabel("Nom", { exact: true })).toHaveValue("Meilleur prix (copie)");
+      await page.getByLabel("Nom", { exact: true }).fill(name);
+      await page
+        .getByLabel("Sites à privilégier", { exact: true })
+        .fill("https://www.discogs.com/fr\ncdandlp.com");
+      await page.getByRole("button", { name: "Ajouter une colonne" }).click();
+      await page.getByLabel("Nom de la colonne 11", { exact: true }).fill("État du disque");
+      expect(await noOverflow(page)).toBe(true);
+      await page.getByRole("button", { name: "Enregistrer" }).click();
+      await page.getByRole("link", { name }).click();
+      await expect(page.getByLabel("Sites à privilégier", { exact: true })).toHaveValue(
+        "discogs.com\ncdandlp.com",
+      );
+      await expect(page.getByLabel("Nom de la colonne 11", { exact: true })).toHaveValue(
+        "État du disque",
+      );
+      await page.getByRole("button", { name: "Supprimer", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Supprimer" }).click();
+      await expect(page.getByRole("heading", { name: "Profils" })).toBeVisible();
+      await expect(page.getByRole("link", { name })).toHaveCount(0);
+    });
+  });
