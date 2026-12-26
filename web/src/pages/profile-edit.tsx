@@ -42,6 +42,10 @@ const EMPTY: Profile = {
   max_age_days: null,
   cache_days: null,
   lateral: false,
+  look_first: false,
+  citations: false,
+  links: false,
+  verify: true,
   iterations: 2,
   queries: 10,
   pages: 15,
@@ -420,10 +424,17 @@ function Editor({ initial, row }: { initial: Profile; row?: ProfileRow }) {
         {area("query_guide")}
         {area("trust_guide")}
         {area("report_guide")}
-        <label className="flex items-center gap-3 text-sm pointer-coarse:min-h-11">
-          <Switch checked={p.lateral} onCheckedChange={(v) => set({ lateral: v })} />
-          {t("profile.lateral")}
-        </label>
+      </Card>
+      <Card title={t("profile.strategy")} text={t("profile.strategy.text")}>
+        {(["look_first", "lateral", "links", "citations", "verify"] as const).map((key) => (
+          <label key={key} className="flex items-start gap-3 text-sm pointer-coarse:min-h-11">
+            <Switch checked={p[key]} onCheckedChange={(v) => set({ [key]: v })} />
+            <span className="flex min-w-0 flex-col">
+              <span className="font-medium">{t(`profile.${key}`)}</span>
+              <span className="text-muted-foreground">{t(`profile.${key}.text`)}</span>
+            </span>
+          </label>
+        ))}
       </Card>
       <Card title={t("profile.tools")}>
         <Chips

@@ -7,7 +7,7 @@ from typing import Any
 
 from scout.domain.clock import today
 from scout.domain.errors import EngineError
-from scout.engines.base import Engine, Hit, Query, Service, call, get_json, with_site
+from scout.engines.base import Engine, Hit, Hits, Query, Service, call, get_json, with_site
 
 
 def _text(value: Any) -> str:
@@ -37,7 +37,7 @@ class SearXNG(Engine):
             # « Nothing found » would be false: the engines behind SearXNG did not answer.
             names = ", ".join(str(e[0]) for e in data["unresponsive_engines"][:5])
             raise EngineError("engine_busy", f"no answer from {names}")
-        return [
+        hits = [
             Hit(
                 r["url"],
                 _text(r.get("title")),
@@ -47,6 +47,7 @@ class SearXNG(Engine):
             for r in data.get("results", [])[: query.limit]
             if r.get("url")
         ]
+        return Hits(hits, [_text(x) for x in data.get("suggestions") or []])
 
 
 class _Serper(Engine):
@@ -81,11 +82,15 @@ class Serper(_Serper):
 
     async def search(self, service: Service, query: Query) -> list[Hit]:
         data = await self.fetch(service, query, with_site(query))
-        return [
+        hits = [
             Hit(r["link"], _text(r.get("title")), _text(r.get("snippet")), published=r.get("date"))
             for r in data.get("organic", [])[: query.limit]
             if r.get("link")
         ]
+        # Questions and searches of real people, already paid for.
+        asked = [_text(x.get("question")) for x in data.get("peopleAlsoAsk") or []]
+        near = [_text(x.get("query")) for x in data.get("relatedSearches") or []]
+        return Hits(hits, [*asked, *near])
 
 
 class SerperNews(_Serper):
@@ -161,6 +166,7 @@ class Perplexity(Engine):
         body: dict[str, Any] = {
             "query": " ".join(text.split()) or query.text,
             "max_results": min(query.limit, 20),
+            "max_tokens_per_page": 600,  # same price; it is all that is left of a page that blocks
             "country": query.country.upper(),
         }
         if query.max_age_days:
@@ -179,7 +185,7 @@ class Perplexity(Engine):
             Hit(
                 r["url"],
                 _text(r.get("title")),
-                _text(r.get("snippet"))[:600],
+                _text(r.get("snippet"))[:2000],
                 published=r.get("date"),
             )
             for r in response.json().get("results", [])

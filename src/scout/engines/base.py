@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -18,6 +19,8 @@ class Query:
     country: str = "fr"
     max_age_days: int | None = None
     limit: int = 10
+    # What the research is about, for the engines that must sort by themselves.
+    about: str = ""
 
 
 @dataclass
@@ -30,6 +33,15 @@ class Hit:
     published: str | None = None
     # Free full text (PDF) of a paper whose abstract is in `content`.
     full_url: str | None = None
+    retracted: bool = False
+
+
+class Hits(list[Hit]):
+    """Results, with the questions and searches that the engine suggests beside them."""
+
+    def __init__(self, hits: Iterable[Hit] = (), related: Iterable[str] = ()) -> None:
+        super().__init__(hits)
+        self.related = [r.strip()[:120] for r in related if r and r.strip()][:10]
 
 
 @dataclass(frozen=True)

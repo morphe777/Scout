@@ -73,6 +73,11 @@ class Profile(Strict):
     # Pages already read are used again for so many days; null = the general setting.
     cache_days: int | None = F(default=None, ge=0, le=365)
     lateral: bool = False
+    # Ways of searching beside keywords.
+    look_first: bool = False  # a few broad queries before the plan, to learn the words
+    citations: bool = False  # what the best papers cite, and what cites them
+    links: bool = False  # the primary sources that the pages link to
+    verify: bool = True  # the report is compared with its sources
     iterations: int = F(default=2, ge=1, le=6)
     queries: int = F(default=10, ge=1, le=40)
     pages: int = F(default=15, ge=1, le=100)

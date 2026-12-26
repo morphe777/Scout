@@ -26,7 +26,7 @@ How to use it:
 1. list_profiles: choose the profile that fits. Without one, Scout chooses.
 2. start_research: gives an id at once. A research takes from 2 to 20 minutes.
 3. get_research with wait_seconds=50, again until the status is completed, partial or failed. If needs_input: answer_questions.
-4. get_report: the full report with its numbered sources; get_records: the whole data table. ask_research: a further question on the same sources, without a new research.
+4. get_report: the full report with its numbered sources, each key finding checked against them; get_records: the whole data table. ask_research: a further question on the same sources, without a new research.
 Before a new research, look with list_researches and list_watches whether it was already made.
 Always give `project`, the same word for the same project: it sorts researches and spending.
 For a quick look, quick_search and read_page answer in seconds, without analysis.
@@ -168,7 +168,12 @@ def build_mcp(api: Any) -> Any:
         Fields listed in `unverified` could not be found again in the page: check them before
         relying on them.
         `missing`: a total made without a part the page does not give (shipping). `partial` on a
-        source: read only as an abstract, in excerpts, or from an archive.
+        source: read only as an abstract, in excerpts, from an archive, or not at all beyond the
+        few lines of the search engine (snippet).
+        Each finding was compared with its sources: `check` is supported, partly or unsupported,
+        with the reason; never repeat an unsupported one as a fact. `only_vendors`: said only by
+        those who sell it. `copy_of`: a source that carries the same text as another one.
+        `method`: the figures of the research and the independent sources of each sub-question.
         Both end with the limits of the research: tell them with the results.
         """
         r = await call("GET", f"/researches/{research_id}/report", params={"format": format})

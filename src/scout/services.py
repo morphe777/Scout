@@ -13,8 +13,9 @@ from scout.config import Settings
 from scout.domain.budget import Budget, Hold, Limit, effective_cap
 from scout.domain.clock import absolute, now
 from scout.domain.errors import EngineError, ScoutError
+from scout.domain.urls import domain_of
 from scout.engines.base import Hit, Pace, Query, Service
-from scout.engines.registry import ENGINES
+from scout.engines.registry import ENGINES, INTERNAL
 from scout.llm import LLM, Model, Usage
 from scout.net import service_client, web_client
 from scout.notify import Notifier
@@ -22,6 +23,8 @@ from scout.reader import Page, Reader
 from scout.store import Store
 
 ROLES = {"fast": "fast_model", "smart": "smart_model"}
+UNREADABLE = 3  # refusals in a row
+UNREADABLE_DAYS = 30
 UI = "admin"  # the person, in the interface
 
 
@@ -163,7 +166,7 @@ class Services:
         caller: str = UI,
         profile_id: str = "",
     ) -> list[Hit]:
-        engine = ENGINES[engine_id]
+        engine = ENGINES.get(engine_id) or INTERNAL[engine_id]
         service = self.service(engine.connector)
         if service is None:
             raise EngineError("engine_off")
@@ -192,16 +195,48 @@ class Services:
                     ms=int((time.monotonic() - started) * 1000), error=error,
                 )  # fmt: skip
 
-    async def read(self, url: str, max_days: int | None = None) -> Page:
-        """From the cache if the page was read recently (max_days = 0: always read again)."""
+    async def read(self, url: str, max_days: int | None = None, browser: bool = True) -> Page:
+        """From the cache if the page was read recently (max_days = 0: always read again).
+        browser = False: not with Browserless, for an address that a page gave."""
         days = self.store.settings()["cache_days"]
         if max_days is not None:
             days = min(days, max_days)
         row = self.store.one("SELECT * FROM pages WHERE url = ?", url)
         if row and row["at"] > now() - days * 86400:
             return Page(**json.loads(row["data"]))
-        page = await self.reader.read(url)
+        page = await self.reader.read(url, browser)
         if self.store.settings()["cache_days"]:
             data = json.dumps(page.__dict__, ensure_ascii=False)
             self.store.run("INSERT OR REPLACE INTO pages VALUES (?, ?, ?)", url, now(), data)
         return page
+
+    def kept_text(self, *urls: str | None) -> str:
+        """The text of a page read during the research, if the cache still has it."""
+        for url in filter(None, urls):
+            if data := self.store.value("SELECT data FROM pages WHERE url = ?", url):
+                return str(json.loads(data)["text"])
+        return ""
+
+    # ---- sites that refuse ----
+
+    def unreadable(self) -> set[str]:
+        """R-46: refused the last three readings, less than a month ago."""
+        since = now() - UNREADABLE_DAYS * 86400
+        rows = self.store.all(
+            "SELECT domain FROM unreadable WHERE times >= ? AND at > ?", UNREADABLE, since
+        )
+        return {r["domain"] for r in rows}
+
+    def read_result(self, url: str, reason: str) -> None:
+        """reason: '' when the page was read. Only a refusal counts, not a breakdown."""
+        site = domain_of(url)
+        if not reason:
+            self.store.run("DELETE FROM unreadable WHERE domain = ?", site)
+        elif reason == "blocked":
+            since = now() - UNREADABLE_DAYS * 86400
+            self.store.run("DELETE FROM unreadable WHERE at <= ?", since)
+            self.store.run(
+                "INSERT INTO unreadable VALUES (?, 1, ?) ON CONFLICT (domain) DO UPDATE SET"
+                " times = times + 1, at = excluded.at",
+                site, now(),
+            )  # fmt: skip

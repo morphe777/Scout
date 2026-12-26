@@ -31,8 +31,11 @@ const root = createRootRoute({ component: Layout });
 const home = createRoute({
   getParentRoute: () => root,
   path: "/",
-  // A profile, or a research to start again, may come in the address.
-  validateSearch: (s: Record<string, unknown>): { profile?: string; from?: string } => ({
+  // A profile, a question or a research to start again may come in the address.
+  validateSearch: (
+    s: Record<string, unknown>,
+  ): { profile?: string; from?: string; q?: string } => ({
+    q: text(s.q),
     profile: text(s.profile),
     from: text(s.from),
   }),

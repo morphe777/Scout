@@ -35,6 +35,16 @@ WORDS = {
         "resume_failed": "La dernière reprise a échoué ({error}) : rapport d'avant",
         "stopped_by_user": "Recherche conclue avant la fin, à la demande",
         "stopped_too_long": "Durée maximale atteinte",
+        "sources_left_out": "{count} source(s) lue(s) mais laissée(s) hors du rapport, faute de place",
+        "verify_failed": "Le rapport n'a pas pu être comparé à ses sources",
+        "findings_doubtful": "{count} point(s) clé(s) non confirmé(s) par les sources citées",
+        "answer_doubtful": "La réponse n'est pas confirmée par les sources citées",
+        "partly": "confirmé en partie", "unsupported": "non confirmé par ses sources",
+        "only_vendors": "affirmé seulement par des vendeurs", "copy": "même texte que",
+        "snippet": "extrait du moteur seulement", "old": "hors période",
+        "retracted": "signalée comme rétractée", "method": "Méthode",
+        "counts": "{queries} requêtes en {passes} passage(s), {found} résultats, {read} pages lues, {used} retenues ({copies} copie(s), {excerpts} extrait(s) seulement), {discarded} hors sujet, {failed} illisibles",
+        "independent": "source(s) indépendante(s)",
     },
     "en": {
         "answer": "Answer", "findings": "Key findings", "contradictions": "Contradictions",
@@ -61,6 +71,16 @@ WORDS = {
         "resume_failed": "The last resumption failed ({error}): report from before",
         "stopped_by_user": "Research concluded early, on request",
         "stopped_too_long": "Maximum duration reached",
+        "sources_left_out": "{count} source(s) read but left out of the report, for lack of room",
+        "verify_failed": "The report could not be compared with its sources",
+        "findings_doubtful": "{count} key finding(s) not confirmed by the sources cited",
+        "answer_doubtful": "The answer is not confirmed by the sources cited",
+        "partly": "confirmed in part", "unsupported": "not confirmed by its sources",
+        "only_vendors": "said only by sellers", "copy": "same text as",
+        "snippet": "search excerpt only", "old": "out of the period",
+        "retracted": "marked as retracted", "method": "Method",
+        "counts": "{queries} queries in {passes} pass(es), {found} results, {read} pages read, {used} kept ({copies} copies, {excerpts} excerpts only), {discarded} off topic, {failed} unreadable",
+        "independent": "independent source(s)",
     },
 }  # fmt: skip
 
@@ -80,12 +100,27 @@ def limits(research: dict[str, Any], w: dict[str, str]) -> list[str]:
     return out + [f"{w['assumption']}: {a}" for a in research["plan"].get("assumptions", [])]
 
 
+def worth(finding: dict[str, Any], w: dict[str, str]) -> list[str]:
+    """The confidence, and what the check of the report found to say. Older reports have no check."""
+    out = [w[finding["confidence"]]]
+    out += [w[c] for c in (finding.get("check"),) if c in ("partly", "unsupported")]
+    return out + ([w["only_vendors"]] if finding.get("only_vendors") else [])
+
+
+def told(source: dict[str, Any], w: dict[str, str]) -> str:
+    out = [w[source["partial"]]] if source["partial"] else []
+    out += [w[f] for f in ("old", "retracted") if f in source["flags"]]
+    out += [f"{w['copy']} [{source['copy_of']}]"] if source["copy_of"] else []
+    return "".join(f", {x}" for x in out)
+
+
 def markdown(
     research: dict[str, Any],
     sources: list[dict[str, Any]],
     records: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     spec: RecordSpec | None,
+    method: dict[str, Any],
 ) -> str:
     w = WORDS.get(research["params"]["language"], WORDS["en"])
     report = research["report"]
@@ -95,7 +130,7 @@ def markdown(
     out += [f"## {w['answer']}", report["answer"], f"## {w['findings']}"]
     out.append(
         "\n".join(
-            f"- {f['text']} {''.join(f'[{n}]' for n in f['sources'])} ({w[f['confidence']]})"
+            f"- {f['text']} {''.join(f'[{n}]' for n in f['sources'])} ({', '.join(worth(f, w))})"
             for f in report["findings"]
         )
     )
@@ -137,12 +172,15 @@ def markdown(
             out += [f"## {label}", "\n".join(f"- {x}" for x in report[key])]
     if known := limits(research, w):
         out += [f"## {w['limits']}", "\n".join(f"- {x}" for x in known)]
+    counts = w["counts"].format(**{k: v for k, v in method.items() if isinstance(v, int)})
+    covered = [f"- {c['question']} ({c['sources']} {w['independent']})" for c in method["coverage"]]
+    out += [f"## {w['method']}", "\n".join([f"- {counts}", *covered])]
     out.append(f"## {w['sources']}")
     out.append(
         "\n".join(
             f"{s['number']}. [{_cell(s['title']) or domain_of(s['url'])}]({s['url']}) "
             f"({', '.join(x for x in (domain_of(s['url']), s['published']) if x)}, {w['trust']} {s['trust']}/100"
-            f"{', ' + w[s['partial']] if s['partial'] else ''})"
+            f"{told(s, w)})"
             for s in sources
             if s["number"]
         )

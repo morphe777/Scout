@@ -4,6 +4,7 @@ import { ArrowDownIcon, ArrowUpIcon, DownloadIcon, ExternalLinkIcon } from "luci
 import { type FormEvent, Fragment, useState } from "react";
 import {
   api,
+  type Check,
   type DataRow,
   type Detail,
   type FieldSpec,
@@ -334,6 +335,95 @@ function FollowUp({ r, onSource }: { r: Detail; onSource: (n: number) => void })
   );
 }
 
+// What the comparison with the sources found to say. Nothing when all is well.
+function Checked({
+  check,
+  reason,
+  vendors,
+}: {
+  check?: Check | null;
+  reason?: string;
+  vendors?: boolean;
+}) {
+  const { t } = useI18n();
+  const doubt = check === "partly" || check === "unsupported";
+  if (!doubt && !vendors) return null;
+  return (
+    <div className="flex w-full flex-col gap-1 text-[13px] text-warning">
+      {doubt && (
+        <p>
+          {t(`check.${check}`)}
+          {reason && ` : ${reason}`}
+        </p>
+      )}
+      {vendors && <p>{t("check.vendors")}</p>}
+    </div>
+  );
+}
+
+// Each lead is a whole question: one click makes it the next research.
+function NextSteps({ r, items }: { r: Detail; items: string[] }) {
+  const { t } = useI18n();
+  if (!items.length) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-base font-semibold">{t("report.next")}</h3>
+      <ul className="-my-2 flex flex-col divide-y">
+        {items.map((x) => (
+          <li key={x} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2">
+            <span className="min-w-0 flex-1 basis-72 text-[15px]">{x}</span>
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/"
+                search={{ q: x.replace(/\s*\[\d+\]/g, ""), profile: r.profile_id ?? undefined }}
+                aria-label={t("report.launch.label", { question: x })}
+              >
+                {t("report.launch")}
+              </Link>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function MethodCard({ r }: { r: Detail }) {
+  const { t } = useI18n();
+  const m = r.method;
+  const text = Object.fromEntries(
+    Object.entries(m).filter(([, v]) => typeof v === "number"),
+  ) as Record<string, number>;
+  const kinds = Object.entries(m.kinds).map(([k, n]) => `${codeText(t, "kind", k)} (${n})`);
+  return (
+    <Card title={t("method.title")} text={t("method.text")}>
+      <ul className="flex list-disc flex-col gap-1 pl-5 text-[15px]">
+        <li>{t("method.queries", text)}</li>
+        {m.widened > 0 && <li>{t("method.widened", text)}</li>}
+        <li>{t("method.pages", text)}</li>
+        {m.copies > 0 && <li>{t("method.copies", text)}</li>}
+        {m.excerpts > 0 && <li>{t("method.excerpts", text)}</li>}
+        {kinds.length > 0 && <li>{t("method.kinds", { kinds: kinds.join(", ") })}</li>}
+      </ul>
+      {m.coverage.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">{t("method.coverage")}</h3>
+          <ul className="-my-2 flex flex-col divide-y">
+            {m.coverage.map((c) => (
+              <li key={c.question} className="flex items-start justify-between gap-4 py-2">
+                <span className="min-w-0 text-[15px]">{c.question}</span>
+                <Badge tone={c.sources > 1 ? "neutral" : "warning"}>
+                  {t("method.sources", { n: c.sources })}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function ReportTab({ r, onSource }: { r: Detail; onSource: (n: number) => void }) {
   const { t } = useI18n();
   const report = r.report;
@@ -342,6 +432,7 @@ function ReportTab({ r, onSource }: { r: Detail; onSource: (n: number) => void }
     <div className="flex flex-col gap-6">
       <Card title={t("report.answer")}>
         <Report text={report.answer} onSource={onSource} />
+        <Checked check={report.answer_check} reason={report.answer_reason} />
       </Card>
       <Card title={t("report.findings")}>
         <ul className="-my-3 flex flex-col divide-y">
@@ -354,6 +445,7 @@ function ReportTab({ r, onSource }: { r: Detail; onSource: (n: number) => void }
                 ))}
               </p>
               <Badge tone={CONFIDENCE[f.confidence]}>{t(`confidence.${f.confidence}`)}</Badge>
+              <Checked check={f.check} reason={f.check_reason} vendors={f.only_vendors} />
             </li>
           ))}
         </ul>
@@ -366,7 +458,7 @@ function ReportTab({ r, onSource }: { r: Detail; onSource: (n: number) => void }
           onSource={onSource}
         />
         <List title={t("report.gaps")} items={report.gaps} onSource={onSource} />
-        <List title={t("report.next")} items={report.next_steps} onSource={onSource} />
+        <NextSteps r={r} items={report.next_steps} />
       </Card>
       <FollowUp r={r} onSource={onSource} />
     </div>
@@ -628,7 +720,15 @@ function SourcesTab({ sources, onSource }: { sources: Source[]; onSource: (n: nu
     >
       {s.domain}
       <ExternalLinkIcon className="size-3" aria-label={t("source.open")} />
-      {s.partial && <span>· {codeText(t, "partial", s.partial)}</span>}
+      {[
+        s.partial && codeText(t, "partial", s.partial),
+        ...s.flags.map((f) => codeText(t, "flag", f)),
+        s.copy_of && t("source.copy", { n: s.copy_of }),
+      ]
+        .filter(Boolean)
+        .map((x) => (
+          <span key={x as string}>· {x}</span>
+        ))}
     </a>
   );
   return (
@@ -735,6 +835,7 @@ function PathTab({ r }: { r: Detail }) {
   const { t, lang } = useI18n();
   return (
     <div className="flex flex-col gap-6">
+      {r.method.queries > 0 && <MethodCard r={r} />}
       {r.plan && (
         <Card title={t("path.plan")} text={r.plan.understanding}>
           <List title={t("path.questions")} items={r.plan.sub_questions} />
@@ -774,7 +875,12 @@ function PathTab({ r }: { r: Detail }) {
               value: (q) => q.text,
               render: (q) => (
                 <>
-                  {q.text}
+                  {q.engine === "citations" ? t("path.citations") : q.text}
+                  {q.widened !== null && (
+                    <span className="block text-[13px] text-muted-foreground">
+                      {t("path.widened", { text: q.widened })}
+                    </span>
+                  )}
                   <span className="block text-[13px] text-muted-foreground">
                     <span className="sm:hidden">{codeText(t, "engine", q.engine)} · </span>
                     {q.angle}
@@ -903,6 +1009,19 @@ function SourceDialog({ source, onClose }: { source: Source | undefined; onClose
               {source.url}
             </a>
             <p className="text-[15px] leading-relaxed whitespace-pre-wrap">{source.extract}</p>
+            {source.facts.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <h3 className="text-sm font-semibold">{t("source.facts")}</h3>
+                <ul className="flex flex-col gap-3 text-sm">
+                  {source.facts.map((f) => (
+                    <li key={f.quote} className="border-l-2 pl-3">
+                      {f.text}
+                      <q className="block text-muted-foreground italic">{f.quote}</q>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&_dt]:text-muted-foreground">
               <dt>{t("source.date")}</dt>
               <dd>{source.published ?? NONE}</dd>
@@ -914,7 +1033,11 @@ function SourceDialog({ source, onClose }: { source: Source | undefined; onClose
                 {source.trust_reason && ` · ${source.trust_reason}`}
               </dd>
               <dt>{t("source.kind")}</dt>
-              <dd>{source.kind || NONE}</dd>
+              <dd>
+                {source.kind ? codeText(t, "kind", source.kind) : NONE}
+                {source.flags.map((f) => ` · ${codeText(t, "flag", f)}`)}
+                {source.copy_of && ` · ${t("source.copy", { n: source.copy_of })}`}
+              </dd>
               {source.bias.length > 0 && (
                 <>
                   <dt>{t("source.bias")}</dt>

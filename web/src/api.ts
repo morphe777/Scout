@@ -71,7 +71,7 @@ export type Info = {
 
 export type Status =
   "queued" | "running" | "needs_input" | "completed" | "partial" | "failed" | "cancelled";
-export type Stage = "plan" | "search" | "select" | "read" | "gaps" | "report" | "done";
+export type Stage = "plan" | "search" | "select" | "read" | "gaps" | "report" | "verify" | "done";
 export type Depth = "quick" | "standard" | "deep";
 
 export type Summary = {
@@ -105,7 +105,16 @@ export type Warning = {
   total?: number;
   iteration?: number;
 };
-export type Finding = { text: string; confidence: "high" | "medium" | "low"; sources: number[] };
+export type Check = "supported" | "partly" | "unsupported";
+// The reports of version 0.1 were not compared with their sources: no check.
+export type Finding = {
+  text: string;
+  confidence: "high" | "medium" | "low";
+  sources: number[];
+  check?: Check | null;
+  check_reason?: string;
+  only_vendors?: boolean;
+};
 export type Report = {
   answer: string;
   findings: Finding[];
@@ -113,6 +122,23 @@ export type Report = {
   contradictions: string[];
   gaps: string[];
   next_steps: string[];
+  answer_check?: Check | null;
+  answer_reason?: string;
+};
+// How the research was led, counted by the program.
+export type Method = {
+  queries: number;
+  widened: number;
+  passes: number;
+  found: number;
+  read: number;
+  used: number;
+  copies: number;
+  excerpts: number;
+  discarded: number;
+  failed: number;
+  kinds: Record<string, number>;
+  coverage: { question: string; sources: number }[];
 };
 export type Progress = {
   passes: number;
@@ -134,6 +160,8 @@ export type ResearchQuery = {
   status: "pending" | "done" | "failed";
   results: number | null;
   error: string | null;
+  // The shorter query made when this one found nothing.
+  widened: string | null;
 };
 export type RequestParams = {
   depth: Depth;
@@ -181,6 +209,7 @@ export type Detail = Summary & {
   context: string;
   params: RequestParams;
   progress: Progress;
+  method: Method;
   questions: string[];
   plan: {
     title: string;
@@ -221,7 +250,7 @@ export type Source = {
   status: "selected" | "used" | "discarded" | "failed";
   reason: string | null;
   via: string | null;
-  // Not read whole: abstract, excerpts, archived.
+  // Not read whole: abstract, excerpts, archived, snippet.
   partial: string | null;
   engines: string[];
   published: string | null;
@@ -230,6 +259,10 @@ export type Source = {
   trust_reason: string | null;
   kind: string | null;
   bias: string[];
+  flags: ("old" | "retracted" | "unreadable")[];
+  facts: { text: string; quote: string }[];
+  answers: number[];
+  copy_of: number | null;
   extract: string | null;
 };
 export type FieldType = "text" | "number" | "price" | "rating" | "date" | "quote";
@@ -295,6 +328,10 @@ export type Profile = {
   max_age_days: number | null;
   cache_days: number | null;
   lateral: boolean;
+  look_first: boolean;
+  citations: boolean;
+  links: boolean;
+  verify: boolean;
   iterations: number;
   queries: number;
   pages: number;

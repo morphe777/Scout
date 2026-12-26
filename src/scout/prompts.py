@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 from scout.domain.clock import today
+from scout.domain.evidence import CHECKS, NATURES
 from scout.domain.profile import Profile, RecordSpec
 from scout.engines.registry import ENGINES
 from scout.llm import INT, NULL_STR, STR, arr, obj
@@ -61,7 +62,20 @@ READ_AS = {
     "abstract": "abstract only, the full text was not read",
     "excerpts": "long text read in part: the passages closest to the request",
     "archived": "archived copy of the page, maybe out of date",
+    "snippet": "the page refused to be read: only the few lines shown by the search engine",
 }
+FLAGS = {
+    "old": "OLDER THAN THE PERIOD ASKED",
+    "retracted": "MARKED AS RETRACTED: do not rely on its results",
+}
+
+
+def flags(source: dict[str, Any]) -> str:
+    return "".join(f" | {text}" for flag, text in FLAGS.items() if flag in source["flags"])
+
+
+def numbered(questions: list[str]) -> str:
+    return "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
 
 
 def route(query: str, context: str, profiles: dict[str, Profile]) -> str:
@@ -79,6 +93,20 @@ def route_schema(profiles: list[str]) -> dict[str, Any]:
 def query_schema(engines: list[str]) -> dict[str, Any]:
     return obj(engine={"type": "string", "enum": engines}, text=STR, site=NULL_STR,
                language=STR, angle=STR)  # fmt: skip
+
+
+def look_schema(engines: list[str]) -> dict[str, Any]:
+    return obj(queries=arr(query_schema(engines)))
+
+
+def look(query: str, context: str, answer: str, p: Profile, engines: list[str], count: int) -> str:
+    return f"""{_request(query, context, answer)}
+
+{_profile(p)}
+
+{_engines(p, engines, count)}
+
+This is only a first look at the subject, before the real plan: write {count} short and broad queries (1 to 4 words each) whose results will show the words used by the people of the field, the exact names and the possible meanings. No detail, no quotes, no site."""
 
 
 def plan_schema(engines: list[str]) -> dict[str, Any]:
@@ -107,7 +135,7 @@ def _engines(p: Profile, engines: list[str], count: int) -> str:
 
 def plan(
     query: str, context: str, answer: str, p: Profile, engines: list[str], count: int,
-    lang: str, may_ask: bool,
+    lang: str, may_ask: bool, seen: str = "", tag: str = "",
 ) -> str:  # fmt: skip
     ask = (
         "`questions_to_requester`: at most 3 short questions, only if the request can be read in "
@@ -120,11 +148,24 @@ def plan(
         "\nThis research is lateral: part of the queries must explore neighbouring fields and "
         "unexpected angles." if p.lateral else ""
     )  # fmt: skip
+    first = (
+        "\n\nA FIRST LOOK, results of a few broad queries already made. Use it for the words of the "
+        "field, the exact names and the meaning of the request. It shows what is popular, not what "
+        "matters: do not let it choose your angles"
+        + (
+            ", and send at least a third of the queries outside of what it shows"
+            if p.lateral
+            else ""
+        )
+        + f".\n<data-{tag}>\n{seen}\n</data-{tag}>"
+        if seen
+        else ""
+    )
     return f"""{_request(query, context, answer)}
 
 {_profile(p)}
 
-{_engines(p, engines, count)}{lateral}
+{_engines(p, engines, count)}{lateral}{first}
 
 Prepare the research.
 `title`: a short title (at most 8 words). `understanding`: in one or two sentences, what must be found and for what use.
@@ -136,18 +177,36 @@ Everything but the queries is written in {language(lang)}."""
 SELECT_SCHEMA = obj(chosen=arr(INT))
 
 
-def select(request: str, p: Profile, items: list[dict[str, Any]], count: int, tag: str) -> str:
+def _aim(missing: list[str]) -> str:
+    """What this pass is for: without it, a second pass would choose and read like the first."""
+    if not missing:
+        return ""
+    return "\n\nWHAT IS STILL MISSING after the first pages read, to find now:\n" + "\n".join(
+        f"- {m}" for m in missing
+    )
+
+
+def select(
+    request: str, p: Profile, questions: list[str], missing: list[str], items: list[dict[str, Any]],
+    count: int, tag: str,
+) -> str:  # fmt: skip
     lines = [
-        f"{i}. {c['title'][:140]} | {c['url'][:160]} | {c['published'] or 'no date'}\n   {c['snippet'][:260]}"
+        f"{i}. {c['title'][:140]} | {c['url'][:160]} | {c['published'] or 'no date'}{flags(c)}"
+        f"{' | already turned down once' if c['shown'] else ''}\n"
+        f"   {c['snippet'][:260] or 'No text known: often a page that cannot be read.'}"
+        + (f"\n   Looked for: {c['angle'][:120]}" if c["angle"] else "")
         for i, c in enumerate(items, 1)
     ]
     trust = f"\nHOW TO JUDGE SOURCES:\n{p.trust_guide}" if p.trust_guide else ""
     listing = "\n".join(lines)
     return f"""{request}
 
-{_profile(p)}{trust}
+SUB-QUESTIONS:
+{numbered(questions)}
 
-Below, numbered search results. Choose the {count} pages most worth reading, best first: likely to hold first-hand, precise and varied information. Leave out duplicates, off-topic pages, login or category pages. Fewer than {count} is fine.
+{_profile(p)}{trust}{_aim(missing)}
+
+Below, numbered search results; `Looked for` is what the query that found it was after. Choose the {count} pages most worth reading, best first: likely to hold first-hand, precise and varied information{", above all on what is still missing" if missing else ""}. Every sub-question should get some of them. Leave out duplicates, off-topic pages, login or category pages. Fewer than {count} is fine.
 <data-{tag}>
 {listing}
 </data-{tag}>"""
@@ -168,11 +227,15 @@ def _record_schema(spec: RecordSpec) -> dict[str, Any]:
     )
 
 
-def read_schema(p: Profile) -> dict[str, Any]:
+def read_schema(p: Profile, follow: bool = False) -> dict[str, Any]:
     page: dict[str, Any] = {
-        "page": INT, "relevance": INT, "trust": INT, "trust_reason": STR, "kind": STR,
-        "published": NULL_STR, "bias": arr(STR), "extract": STR, "leads": arr(STR),
+        "page": INT, "relevance": INT, "trust": INT, "trust_reason": STR,
+        "kind": {"type": "string", "enum": list(NATURES)},
+        "published": NULL_STR, "bias": arr(STR), "answers": arr(INT), "extract": STR,
+        "facts": arr(obj(text=STR, quote=STR)), "leads": arr(STR),
     }  # fmt: skip
+    if follow:
+        page["follow"] = arr(INT)
     if p.records:
         page["records"] = arr(_record_schema(p.records))
     return obj(pages=arr(obj(**page)))
@@ -183,13 +246,21 @@ def read(
     plan_data: dict[str, Any],
     p: Profile,
     pages: list[dict[str, Any]],
+    missing: list[str],
     lang: str,
     tag: str,
 ) -> str:
+    links = any(s.get("links") for s in pages)
     blocks = "\n\n".join(
         f"=== PAGE {i} ===\nAddress: {s['url']}\nTitle: {s['title']}\nDate: {s['published'] or 'unknown'}"
         + (f"\nRead as: {READ_AS[s['partial']]}" if s.get("partial") else "")
         + f"\n\n{s['text']}"
+        + (
+            "\n\nLINKS OF THE PAGE:\n"
+            + "\n".join(f"{n}. {text} -> {to[:200]}" for n, (text, to) in enumerate(s["links"], 1))
+            if s.get("links")
+            else ""
+        )
         for i, s in enumerate(pages, 1)
     )
     records = ""
@@ -202,24 +273,32 @@ def read(
 `records` ({p.records.name}): {p.records.instructions}
 {fields}
 Only what the page states; null when it does not say. Never a value from memory. A field of type quote is copied exactly, at most 300 characters. At most 25 records per page, the most useful ones."""
-    subs = "\n".join(f"- {q}" for q in plan_data["sub_questions"])
+    follow = (
+        "\n`follow`: numbers of at most 2 links of the page that lead to the primary source of a fact "
+        "it repeats (the study, the official text, the original announcement). Empty if none: never "
+        "a home page, a shop, a social network or an advertisement."
+        if links
+        else ""
+    )
     return f"""{request}
 
 SUB-QUESTIONS:
-{subs}
+{numbered(plan_data["sub_questions"])}
 
-{_profile(p)}
+{_profile(p)}{_aim(missing)}
 
 HOW TO JUDGE SOURCES:
 {p.trust_guide or "Primary, dated and signed sources first."}
 
 Analyse each page below, one entry of `pages` per page, `page` being its number.
 `relevance` 0-100: does it help answer? 0 for an error, login or off-topic page.
-`trust` 0-100, with `trust_reason` in one short sentence. `kind`: nature of the page in one or two words. `bias`: interests or slant (empty if none).
+`trust` 0-100, with `trust_reason` in one short sentence. `kind`: nature of the source. official = authority, law, standard, documentation of the publisher about its own product; study = research with a method; data = measurements, register, price of an offer; press = signed journalism; reference = encyclopedia, textbook; vendor = someone who sells what the page speaks of; testimony = a person telling their own experience; other. `bias`: interests or slant (empty if none).
 `published`: date of the content, YYYY-MM-DD or YYYY, null if unknown.
-`extract`: the facts, figures, opinions and arguments useful to the request, dense, without comment, at most 250 words. Empty if relevance is under 35.
-`leads`: at most 3 new names, terms or questions worth a search that the request did not mention.{records}
-Write `extract`, `trust_reason`, `kind` and the text fields of the records in {language(lang)}; keep names and quotes as they are.
+`answers`: numbers of the sub-questions that this page really helps to answer; empty if none.
+`extract`: the facts, figures, opinions and arguments useful to the request, dense, without comment, at most 150 words, without saying again what `facts` already says. Empty if relevance is under 35.
+`facts`: the 1 to 3 facts of the page that matter most for the request. `text`: the fact, as a sentence that stands alone; `quote`: the passage of the page that proves it, copied exactly in its own language, as short as possible: 6 to 25 words. A fact without such a passage is left out. What the page says to doubt itself (limits, conditions, exceptions) goes in `text` too.
+`leads`: at most 3 new names, terms or questions worth a search that the request did not mention.{follow}{records}
+Write `extract`, `trust_reason`, the `text` of the facts and the text fields of the records in {language(lang)}; keep names and quotes as they are.
 
 <data-{tag}>
 {blocks}
@@ -231,15 +310,17 @@ GAPS_SCHEMA_KEYS = ("known", "gaps", "enough")
 
 def gaps_schema(engines: list[str]) -> dict[str, Any]:
     return obj(
-        known=STR, gaps=arr(STR), enough={"type": "boolean"}, queries=arr(query_schema(engines))
-    )
+        known=STR, gaps=arr(STR), enough={"type": "boolean"}, new_questions=arr(STR),
+        queries=arr(query_schema(engines)),
+    )  # fmt: skip
 
 
 def gaps(
-    request: str, plan_data: dict[str, Any], p: Profile, engines: list[str], count: int,
-    sources: str, done: list[str], leads: list[str], lang: str, tag: str,
+    request: str, covered: list[str], p: Profile, engines: list[str], count: int,
+    sources: str, done: list[str], leads: list[str], related: list[str], lang: str, tag: str,
 ) -> str:  # fmt: skip
-    subs = "\n".join(f"- {q}" for q in plan_data["sub_questions"])
+    subs = "\n".join(covered)
+    near = "\n".join(f"- {x}" for x in related) or "- none"
     past = "\n".join(f"- {q}" for q in done)
     lead = "\n".join(f"- {x}" for x in leads) or "- none"
     push = (
@@ -249,18 +330,24 @@ def gaps(
     )
     return f"""{request}
 
-SUB-QUESTIONS:
+SUB-QUESTIONS, with the number of independent sources that help to answer each (counted by the program):
 {subs}
 
 {_profile(p)}
 
 One pass of reading is over. Here is what it brought, then decide what to look for next.
 `known`: what is established so far, in 3 to 6 sentences. `gaps`: what is still missing, unproven or contradictory.
-`enough`: true only if another pass would bring nothing important.
+`enough`: true only if another pass would bring nothing important. A sub-question without any source gets at least one query, even then, unless it cannot be answered from the web.
+`new_questions`: at most 2 sub-questions that nobody could have written before reading, only if the report would be poor without them; usually an empty list.
 {push}
 
-QUERIES ALREADY MADE (do not repeat them):
+QUERIES ALREADY MADE, with what they brought (do not repeat them; leave the wordings and the engines that bring nothing; shorter queries find more):
 {past}
+
+QUESTIONS AND SEARCHES THAT OTHER PEOPLE MAKE, given by the search engines (popular, so rarely original):
+<data-{tag}>
+{near}
+</data-{tag}>
 
 LEADS FOUND IN THE PAGES AND SOURCES READ:
 <data-{tag}>
@@ -270,7 +357,7 @@ LEADS FOUND IN THE PAGES AND SOURCES READ:
 </data-{tag}>
 
 {_engines(p, engines, count)}
-`known`, `gaps` and `angle` are written in {language(lang)}."""
+`known`, `gaps`, `new_questions` and `angle` are written in {language(lang)}."""
 
 
 GROUP_SCHEMA = obj(groups=arr(obj(title=STR, summary=STR, items=arr(INT))))
@@ -316,7 +403,7 @@ def report(
     query: str, context: str, answer: str, plan_data: dict[str, Any], p: Profile, sources: str,
     table: str, cut_short: bool, lang: str, tag: str, previous: str = "",
 ) -> str:  # fmt: skip
-    subs = "\n".join(f"- {q}" for q in plan_data["sub_questions"])
+    subs = numbered(plan_data["sub_questions"])
     partial = (
         "\nThe research was stopped before its end: say plainly what could not be covered."
         if cut_short
@@ -350,13 +437,16 @@ WHAT THE REPORT MUST LOOK LIKE:
 Write the report from the numbered sources below and nothing else.{partial}{again}
 - Cite with [number] right after each fact. Never cite a number that is not listed.
 - Weigh the sources by their trust; say when a claim rests on one source or on a weak one. Copies of one text count as one source.
-- When a source was read only as an abstract or in part, do not conclude on what it does not say.
+- The lines « fact » of a source come with the exact words of its page, checked by the program: build on them first. An extract without them is a summary, maybe wrong.
+- When a source was read only as an abstract, in part or through the lines of a search engine, do not conclude on what it does not say.
+- Never say more than the source: keep its conditions, its dates, its place and its doubts. A figure keeps what it measures.
+- When only sellers of a product support a claim, say it.
 - A total marked « without » leaves out a cost that the page does not give: say it.
 - Figures marked « unverified » could not be found in the page: say so if you use them.
 `answer`: the direct answer, 2 to 5 sentences, usable alone.
 `findings`: 3 to 10 key facts, most important first, each with its sources and your confidence.
 `body`: the detailed report in Markdown, headings from ##, without repeating `answer`, without a list of sources at the end, without copying the whole data table (it is shown separately).
-`contradictions`: where sources disagree. `gaps`: what remains unknown. `next_steps`: 2 to 5 researches or actions that would be useful now.
+`contradictions`: where sources disagree. `gaps`: what remains unknown. `next_steps`: 2 to 5 researches that would be useful now, each one a complete question, with its names and its place, that can be asked again as it is.
 Write in {language(lang)}, plain and precise.
 
 <data-{tag}>
@@ -381,6 +471,29 @@ Answer this new question from its report and its sources only, citing them with 
 {report_text}
 
 {data}{sources}
+</data-{tag}>"""
+
+
+VERIFY_SCHEMA = obj(
+    checks=arr(
+        obj(statement=INT, verdict={"type": "string", "enum": list(CHECKS)}, reason=STR),
+    )
+)
+
+
+def verify(items: list[tuple[str, str]], lang: str, tag: str) -> str:
+    """items: (statement, passages of the sources it cites)."""
+    blocks = "\n\n".join(
+        f"=== STATEMENT {i} ===\n{text}\nPASSAGES OF ITS SOURCES:\n{passages}"
+        for i, (text, passages) in enumerate(items, 1)
+    )
+    return f"""You check a report that somebody else wrote. For each numbered statement, compare it with the passages of the sources it cites, and with nothing else: neither your memory nor what seems likely.
+`verdict`: supported = the passages say it, figures, dates and conditions included; partly = they say a part of it, or something weaker or narrower; unsupported = they do not say it, or say the contrary.
+`reason`: when it is not supported, what differs, in one short sentence in {language(lang)}; empty otherwise.
+One entry of `checks` per statement.
+
+<data-{tag}>
+{blocks}
 </data-{tag}>"""
 
 

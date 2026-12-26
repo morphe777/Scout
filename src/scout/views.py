@@ -7,14 +7,15 @@ from scout.domain.clock import iso
 from scout.domain.profile import Profile
 from scout.domain.research import volume
 from scout.domain.urls import domain_of
-from scout.pipeline import research_records
+from scout.pipeline import coverage, research_records
 from scout.store import Store
 
 
 def sources(store: Store, research_id: str) -> list[dict[str, Any]]:
     rows = store.all(
         """SELECT id, number, url, title, status, reason, via, engines, angle, published, relevance,
-           trust, trust_reason, kind, bias, extract, iteration, partial FROM sources
+           trust, trust_reason, kind, bias, extract, iteration, partial, facts, flags,
+           answers, copy_of FROM sources
            WHERE research_id = ? AND status <> 'found'
            ORDER BY number IS NULL, number, id""",
         research_id,
@@ -22,8 +23,40 @@ def sources(store: Store, research_id: str) -> list[dict[str, Any]]:
     for r in rows:
         r["domain"] = domain_of(r["url"])
         r["engines"] = json.loads(r["engines"])
-        r["bias"] = json.loads(r["bias"])
+        for key in ("bias", "facts", "flags", "answers"):
+            r[key] = json.loads(r[key])
     return rows
+
+
+def method(store: Store, r: dict[str, Any]) -> dict[str, Any]:
+    """How the research was led, counted by the program: what a reader needs to judge it."""
+    found = store.one(
+        """SELECT count(*) AS found, coalesce(sum(status IN ('used', 'discarded', 'failed')), 0) AS read,
+           coalesce(sum(status = 'used'), 0) AS used,
+           coalesce(sum(status = 'discarded'), 0) AS discarded,
+           coalesce(sum(status = 'failed'), 0) AS failed,
+           coalesce(sum(status = 'used' AND copy_of IS NOT NULL), 0) AS copies,
+           coalesce(sum(status = 'used' AND partial = 'snippet'), 0) AS excerpts
+           FROM sources WHERE research_id = ?""",
+        r["id"],
+    )
+    asked = store.one(
+        """SELECT count(*) AS queries, coalesce(sum(results = 0), 0) AS empty,
+           coalesce(sum(widened IS NOT NULL), 0) AS widened FROM queries WHERE research_id = ?""",
+        r["id"],
+    )
+    kinds = store.all(
+        "SELECT kind, count(*) AS n FROM sources WHERE research_id = ? AND status = 'used'"
+        " AND copy_of IS NULL GROUP BY kind ORDER BY n DESC, kind",
+        r["id"],
+    )
+    return {
+        **(found or {}),
+        **(asked or {}),
+        "passes": r["iteration"],
+        "kinds": {k["kind"] or "other": k["n"] for k in kinds},
+        "coverage": coverage(store, r["id"]),
+    }
 
 
 def groups(store: Store, research_id: str) -> list[dict[str, Any]]:
@@ -117,12 +150,13 @@ def detail(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "context": r["context"],
         "params": r["params"],
         "progress": _progress(store, r),
+        "method": method(store, r),
         "questions": r["questions"] if r["status"] == "needs_input" else [],
         "plan": r["plan"],
         "report": r["report"],
         "warnings": r["warnings"],
         "queries": store.all(
-            "SELECT id, iteration, engine, text, angle, status, results, error FROM queries"
+            "SELECT id, iteration, engine, text, angle, status, results, error, widened FROM queries"
             " WHERE research_id = ? ORDER BY id",
             r["id"],
         ),

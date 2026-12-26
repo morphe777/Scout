@@ -79,6 +79,9 @@ def test_r05_same_page_same_key(other: str) -> None:
 
 def test_r05_different_pages_stay_apart() -> None:
     assert page_key("https://example.com/p?id=1") != page_key("https://example.com/p?id=2")
+    thread = page_key("https://www.reddit.com/r/Freelancers/comments/1sj14r0/how_do_you/")
+    assert thread == page_key("https://old.reddit.com/r/Freelancers/comments/1sj14r0/?tl=fr")
+    assert thread != page_key("https://www.reddit.com/r/Freelancers/comments/1sj14r1/how_do_you/")
     assert page_key("https://example.com/A") != page_key("https://example.com/a")
 
 
@@ -191,7 +194,15 @@ def test_r30_depth() -> None:
 
 
 def candidate(url: str, **changes: object) -> dict[str, object]:
-    return {"url": url, "score": 0, "hits": 1, "content": None, **changes}
+    row = {
+        "url": url,
+        "score": 0,
+        "hits": 1,
+        "content": None,
+        "snippet": "Some words",
+        "engines": "[]",
+    }
+    return {**row, **changes}
 
 
 def test_r32_one_site_does_not_take_all_the_room() -> None:

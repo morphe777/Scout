@@ -122,6 +122,32 @@ MIGRATIONS = [
     CREATE INDEX calls_research ON calls (research_id);
     CREATE TABLE pages (url TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT NOT NULL);
     """,
+    """
+    -- Which query found which source, and at what rank.
+    CREATE TABLE finds (
+        query_id INTEGER NOT NULL REFERENCES queries ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES sources ON DELETE CASCADE,
+        rank INTEGER NOT NULL, PRIMARY KEY (query_id, source_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX finds_source ON finds (source_id);
+    -- The words really used when the first ones found nothing; suggestions of the engine.
+    ALTER TABLE queries ADD COLUMN widened TEXT;
+    ALTER TABLE queries ADD COLUMN related TEXT NOT NULL DEFAULT '[]';
+    -- shown: already given to the model that chooses. flags: old, retracted, unreadable.
+    ALTER TABLE sources ADD COLUMN shown INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sources ADD COLUMN flags TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE sources ADD COLUMN answers TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE sources ADD COLUMN facts TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE sources ADD COLUMN sketch TEXT NOT NULL DEFAULT '[]';
+    -- Number of the source that carries the same text.
+    ALTER TABLE sources ADD COLUMN copy_of INTEGER;
+    -- Sites that refused the last readings.
+    CREATE TABLE unreadable (
+        domain TEXT PRIMARY KEY, times INTEGER NOT NULL, at REAL NOT NULL
+    );
+    -- The pages kept before did not carry their links.
+    DELETE FROM pages;
+    """,
 ]
 
 

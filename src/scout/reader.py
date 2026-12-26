@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -19,9 +19,15 @@ import trafilatura
 from pypdf import PdfReader
 
 from scout.domain.errors import EngineError
-from scout.domain.urls import domain_of, is_web
+from scout.domain.urls import domain_of, in_domains, is_web
 from scout.engines.base import Service
-from scout.engines.community import github_readme, reddit_thread
+from scout.engines.community import (
+    SE_SITES,
+    github_readme,
+    reddit_thread,
+    stackexchange_thread,
+    wikipedia_article,
+)
 from scout.net import resolve_public
 
 log = logging.getLogger("scout.reader")
@@ -30,6 +36,7 @@ MAX_HTML = 4_000_000
 MAX_PDF = 20_000_000
 MAX_TEXT = 200_000
 MIN_TEXT = 400
+MAX_LINKS = 150
 PAGE_S = 90  # all the ways of reading one page together
 # R-06: what the browser must not load. It lives in the home network, the pages do not.
 PRIVATE_PATTERNS = [
@@ -56,6 +63,8 @@ class Page:
     title: str = ""
     published: str | None = None
     via: str = "direct"
+    # [text, address] of the links to other sites.
+    links: list[list[str]] = field(default_factory=list)
 
 
 class ReadError(Exception):
@@ -142,6 +151,30 @@ def enough(text: str) -> bool:
     return offer or len(text.strip()) >= MIN_TEXT
 
 
+def outer_links(html: str, url: str) -> list[list[str]]:
+    """The links of the page to other sites, with their words: where its sources may be."""
+    try:
+        tree = trafilatura.load_html(html)
+    except Exception:  # a broken page has no links
+        return []
+    if tree is None:
+        return []
+    here = domain_of(url)
+    out: dict[str, list[str]] = {}
+    for a in tree.iter("a"):
+        text = " ".join("".join(a.itertext()).split())
+        try:
+            to = urljoin(url, (a.get("href") or "").strip())
+            if len(text) < 8 or not is_web(to) or domain_of(to) in ("", here):
+                continue
+        except ValueError:
+            continue
+        out.setdefault(to, [text[:150], to])
+        if len(out) == MAX_LINKS:
+            break
+    return list(out.values())
+
+
 def extract_html(html: str, url: str) -> Page:
     html = html[:MAX_HTML]
     text = (
@@ -158,6 +191,7 @@ def extract_html(html: str, url: str) -> Page:
         text=text[:MAX_TEXT],
         title=(meta.title if meta else "") or "",
         published=meta.date if meta else None,
+        links=outer_links(html, url),
     )
 
 
@@ -181,15 +215,15 @@ class Reader:
         self.web = web
         self.service = service
 
-    async def read(self, url: str) -> Page:
+    async def read(self, url: str, browser: bool = True) -> Page:
         """The text of the page. ReadError with the reason of the first failure otherwise."""
         try:
             async with asyncio.timeout(PAGE_S):
-                return await self._read(url)
+                return await self._read(url, browser)
         except TimeoutError:
             raise ReadError("timeout") from None
 
-    async def _read(self, url: str) -> Page:
+    async def _read(self, url: str, browser: bool) -> Page:
         if not is_web(url):
             raise ReadError("address")
         reason = ""
@@ -200,6 +234,8 @@ class Reader:
             ("browserless", self._browser),
             ("wayback", self._archive),
         ):
+            if name == "browserless" and not browser:
+                continue
             try:
                 page = await step(url)
             except ReadError as e:
@@ -235,6 +271,10 @@ class Reader:
                 text = await reddit_thread(service, url)
             elif host == "github.com" and (service := self.service("github")):
                 text = await github_readme(service, url)
+            elif in_domains(url, list(SE_SITES)) and (service := self.service("stackexchange")):
+                text = await stackexchange_thread(service, url)
+            elif host.endswith(".wikipedia.org") and (service := self.service("wikipedia")):
+                text = await wikipedia_article(service, url)
             else:
                 return None
         except (KeyError, TypeError, ValueError, IndexError, AttributeError) as e:

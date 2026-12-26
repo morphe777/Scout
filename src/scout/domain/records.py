@@ -57,6 +57,12 @@ def _in_page(value: float, page: str) -> bool:
     return re.search(rf"(?<!\d){head}{tail}", page) is not None
 
 
+def quoted(quote: str, page: str) -> bool:
+    """R-10, R-16: whether these words are really in the page."""
+    plain = _plain(quote)
+    return len(plain) >= 8 and plain in _plain(page)
+
+
 def clean(raw: dict[str, Any], spec: RecordSpec, page: str) -> tuple[dict[str, Any], list[str]]:
     """Typed values of one record, and the fields that could not be checked against the page."""
     data: dict[str, Any] = {}

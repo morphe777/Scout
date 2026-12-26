@@ -25,6 +25,10 @@ def page_key(url: str) -> str:
     query = urlencode(sorted((k, v) for k, v in parse_qsl(p.query, True) if not _TRACKING.match(k)))
     port = f":{p.port}" if p.port and p.port not in (80, 443) else ""
     path = unquote(p.path).rstrip("/")
+    if thread := re.match(
+        r"(?:\w+\.)?reddit\.com(?:/r/\w+)?/comments/(\w+)", domain_of(url) + path
+    ):
+        return f"reddit.com/comments/{thread[1]}"  # one thread, whatever its title or language
     return f"{domain_of(url)}{port}{path}" + (f"?{query}" if query else "")
 
 

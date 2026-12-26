@@ -33,7 +33,7 @@ const STAGES = ["plan", "search", "read", "gaps", "report"] as const;
 export function ProgressSteps({ r }: { r: Detail }) {
   const { t } = useI18n();
   const p = r.progress;
-  const stage = r.stage === "select" ? "read" : r.stage;
+  const stage = r.stage === "select" ? "read" : r.stage === "verify" ? "report" : r.stage;
   const now = stage === "done" ? STAGES.length : STAGES.indexOf(stage as (typeof STAGES)[number]);
   return (
     <div className="flex flex-col gap-3">
@@ -57,8 +57,8 @@ export function ProgressSteps({ r }: { r: Detail }) {
         ))}
       </ol>
       <p className="text-sm text-muted-foreground" aria-live="polite">
-        {r.stage === "plan"
-          ? t("progress.plan")
+        {r.stage === "plan" || r.stage === "verify"
+          ? t(`progress.${r.stage}`)
           : [
               t("progress.pass", { n: Math.max(1, p.pass), total: p.passes }),
               t("progress.queries", { n: p.queries_done, total: p.queries }),

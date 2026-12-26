@@ -38,9 +38,12 @@ class World:
         self.fenced = True
         self.ask_questions = False
         self.enough = False
+        self.chosen = 5  # pages taken in a long list
         self.dead_hosts: set[str] = set()
         self.usage = {"prompt_tokens": 1000, "completion_tokens": 200}
         self.bad_citation = False
+        self.verdicts: dict[int, str] = {}  # statement -> verdict, else supported
+        self.answers = [1, 2]  # sub-questions that every page answers
         self.on_llm: Any = None
         # Changes the answer of a step: text sent to the model -> response, or None.
         self.refuse: Any = None
@@ -105,6 +108,7 @@ class World:
                 ("route", "profile"), ("plan", "sub_questions"), ("select", "chosen"), ("read", "pages"),
                 ("gaps", "known"), ("group", "groups"), ("report", "findings"), ("test", "capital"),
                 ("follow", "answer"),
+                ("verify", "checks"), ("look", "queries"),
             )
             if key in keys
         )  # fmt: skip
@@ -156,8 +160,18 @@ class World:
             ],
         }  # fmt: skip
 
+    def _look(self, _: str, schema: Any) -> Any:
+        engines = schema["properties"]["queries"]["items"]["properties"]["engine"]["enum"]
+        return {"queries": [{"engine": engines[0], "text": f"Widget {i}", "site": None,
+                             "language": "fr", "angle": "First look"} for i in range(3)]}  # fmt: skip
+
+    def _verify(self, user: str, _: Any) -> Any:
+        numbers = [int(n) for n in re.findall(r"^=== STATEMENT (\d+) ===", user, re.M)]
+        return {"checks": [{"statement": n, "verdict": self.verdicts.get(n, "supported"),
+                            "reason": "It says less." if n in self.verdicts else ""} for n in numbers]}  # fmt: skip
+
     def _select(self, user: str, _: Any) -> Any:
-        return {"chosen": [int(n) for n in re.findall(r"^(\d+)\. ", user, re.M)][:5]}
+        return {"chosen": [int(n) for n in re.findall(r"^(\d+)\. ", user, re.M)][: self.chosen]}
 
     def _read(self, user: str, schema: Any) -> Any:
         items = schema["properties"]["pages"]["items"]["properties"]
@@ -165,7 +179,10 @@ class World:
         for number, text in re.findall(r"=== PAGE (\d+) ===\n(.*?)(?==== PAGE|</data)", user, re.S):
             entry: dict[str, Any] = {
                 "page": int(number), "relevance": 80, "trust": 70, "trust_reason": "Shop page with price.",
-                "kind": "shop", "published": "2026-12-20", "bias": [], "leads": ["Widget X300"],
+                "kind": "data", "published": "2026-12-20", "bias": [], "leads": ["Widget X300"],
+                "answers": self.answers,
+                "facts": [{"text": "It is delivered in 2 days.", "quote": "delivered in 2 days"},
+                          {"text": "It flies.", "quote": "the Widget X200 can fly over the house"}],
                 "extract": "The Widget X200 is sold with delivery in 2 days.",
             }  # fmt: skip
             if "records" in items:
@@ -181,6 +198,8 @@ class World:
                     "quote": (re.search(r"I am sick.*", text) or [""])[0][:200] or None,
                 }  # fmt: skip
                 entry["records"] = [{k: values.get(k) for k in fields}]
+            if "follow" in items:
+                entry["follow"] = [1]
             out.append(entry)
         return {"pages": out}
 
@@ -188,6 +207,7 @@ class World:
         engines = schema["properties"]["queries"]["items"]["properties"]["engine"]["enum"]
         return {
             "known": "Three shops sell it.", "gaps": ["Refurbished offers"], "enough": self.enough,
+            "new_questions": [],
             "queries": [{"engine": engines[-1] if "searxng" not in engines else "searxng",
                          "text": "Widget X200 pass two", "site": None, "language": "fr", "angle": "Refurbished"}],
         }  # fmt: skip

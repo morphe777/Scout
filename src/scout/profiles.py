@@ -14,10 +14,18 @@ WEB = ["searxng", "serper", "perplexity"]
 
 # field: (type, options)
 STRUCTURE: dict[str, dict[str, Any]] = {
-    "general": {"engines": [*WEB, "wikipedia"], "iterations": 2, "queries": 8, "pages": 12},
+    "general": {
+        "engines": [*WEB, "wikipedia"],
+        "look_first": True,
+        "links": True,
+        "iterations": 2,
+        "queries": 8,
+        "pages": 12,
+    },
     "exploration": {
-        "engines": [*WEB, "reddit", "hackernews", "wikipedia"],
+        "engines": [*WEB, "reddit", "stackexchange", "hackernews", "wikipedia"],
         "lateral": True,
+        "look_first": True,
         "iterations": 3,
         "queries": 15,
         "pages": 20,
@@ -42,6 +50,8 @@ STRUCTURE: dict[str, dict[str, Any]] = {
             "serper_scholar",
         ],
         "languages": ["en"],
+        "look_first": True,
+        "citations": True,
         "iterations": 2,
         "queries": 12,
         "pages": 20,
@@ -97,6 +107,7 @@ STRUCTURE: dict[str, dict[str, Any]] = {
     "customer_reviews": {
         "engines": [*WEB, "reddit", "appstore"],
         "max_age_days": 1095,
+        "look_first": True,
         "iterations": 2,
         "queries": 12,
         "pages": 25,
@@ -123,6 +134,7 @@ STRUCTURE: dict[str, dict[str, Any]] = {
     "pain_points": {
         "engines": [*WEB, "reddit", "hackernews", "stackexchange", "appstore"],
         "max_age_days": 1825,
+        "look_first": True,
         "iterations": 3,
         "queries": 15,
         "pages": 25,
@@ -143,8 +155,9 @@ STRUCTURE: dict[str, dict[str, Any]] = {
         },
     },
     "market": {
-        "engines": [*WEB, "appstore", "hackernews", "github"],
+        "engines": [*WEB, "companies", "appstore", "hackernews", "github"],
         "max_age_days": 1095,
+        "look_first": True,
         "iterations": 2,
         "queries": 14,
         "pages": 20,
@@ -168,6 +181,7 @@ STRUCTURE: dict[str, dict[str, Any]] = {
         "engines": ["github", "stackexchange", "hackernews", *WEB],
         "languages": ["en"],
         "max_age_days": 1095,
+        "look_first": True,
         "iterations": 2,
         "queries": 12,
         "pages": 18,
@@ -230,6 +244,8 @@ STRUCTURE: dict[str, dict[str, Any]] = {
     "rules": {
         "engines": [*WEB, "wikipedia"],
         "languages": ["fr"],
+        "look_first": True,
+        "links": True,
         "iterations": 2,
         "queries": 8,
         "pages": 12,
@@ -251,6 +267,25 @@ STRUCTURE: dict[str, dict[str, Any]] = {
                 "in_force": ["text"],
             },
             "key_fields": ["rule", "reference"],
+        },
+    },
+    "fact_check": {
+        "engines": [*WEB, "wikipedia", "openalex"],
+        "look_first": True,
+        "links": True,
+        "iterations": 2,
+        "queries": 10,
+        "pages": 15,
+        "records": {
+            "fields": {
+                "evidence": ["text", "required"],
+                "side": ["text", "required"],
+                "quote": ["quote"],
+                "origin": ["text"],
+                "date": ["date"],
+            },
+            "key_fields": ["evidence", "origin"],
+            "sort_by": "side",
         },
     },
 }

@@ -2,10 +2,13 @@
 
 import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import timedelta
+from itertools import zip_longest
 from typing import Any
 
 from scout.domain.clock import today
+from scout.domain.passages import words
 from scout.engines.base import Engine, Hit, Query, Service, call, get_json
 
 
@@ -39,53 +42,131 @@ def _since(query: Query) -> int | None:
     return None if not query.max_age_days else (today() - timedelta(days=query.max_age_days)).year
 
 
+WORKS = "https://api.openalex.org/works"
+FIELDS = (
+    "id,doi,title,publication_year,publication_date,cited_by_count,type,is_retracted,"
+    "authorships,primary_location,best_oa_location,abstract_inverted_index"
+)
+
+
+def _work(w: dict[str, Any]) -> Hit:
+    words = [(i, word) for word, at in (w.get("abstract_inverted_index") or {}).items() for i in at]
+    abstract = " ".join(word for _, word in sorted(words))
+    names = [a["author"]["display_name"] for a in w.get("authorships", [])[:6] if a.get("author")]
+    venue = ((w.get("primary_location") or {}).get("source") or {}).get("display_name") or ""
+    title = _clean(w.get("title"))
+    content = _paper(
+        title, ", ".join(names), w.get("publication_year"), venue,
+        w.get("cited_by_count"), w.get("doi") or "", abstract, w.get("type") or "",
+    )  # fmt: skip
+    return Hit(
+        w.get("doi") or w["id"],
+        title,
+        abstract[:300],
+        content=content if abstract else None,
+        published=w.get("publication_date"),
+        full_url=(w.get("best_oa_location") or {}).get("pdf_url"),
+        # Said, never a reason to leave the paper out: this register has been wrong before.
+        retracted=bool(w.get("is_retracted")),
+    )
+
+
+async def _works(service: Service, params: dict[str, Any]) -> list[dict[str, Any]]:
+    if key := service.config.get("api_key"):
+        params["api_key"] = key
+    data = await get_json(service.client, WORKS, params=params)
+    return list(data.get("results", []))
+
+
 class OpenAlex(Engine):
     id = "openalex"
     connector = "openalex"
     hint = "Papers of every field, with citation counts. 2 to 6 English technical terms."
 
     async def search(self, service: Service, query: Query) -> list[Hit]:
-        params: dict[str, Any] = {
-            "search": query.text,
-            "per-page": query.limit,
-            "select": "id,doi,title,publication_year,publication_date,cited_by_count,type,"
-            "authorships,primary_location,best_oa_location,abstract_inverted_index",
-        }
+        params: dict[str, Any] = {"search": query.text, "per-page": query.limit, "select": FIELDS}
         if since := _since(query):
             params["filter"] = f"from_publication_date:{since}-01-01"
-        if key := service.config.get("api_key"):
-            params["api_key"] = key
-        data = await get_json(service.client, "https://api.openalex.org/works", params=params)
-        hits = []
-        for w in data.get("results", []):
-            words = [
-                (i, word)
-                for word, at in (w.get("abstract_inverted_index") or {}).items()
-                for i in at
-            ]
-            abstract = " ".join(word for _, word in sorted(words))
-            names = [
-                a["author"]["display_name"] for a in w.get("authorships", [])[:6] if a.get("author")
-            ]
-            venue = ((w.get("primary_location") or {}).get("source") or {}).get(
-                "display_name"
-            ) or ""
-            title = _clean(w.get("title"))
-            content = _paper(
-                title, ", ".join(names), w.get("publication_year"), venue,
-                w.get("cited_by_count"), w.get("doi") or "", abstract, w.get("type") or "",
-            )  # fmt: skip
-            hits.append(
-                Hit(
-                    w.get("doi") or w["id"],
-                    title,
-                    abstract[:300],
-                    content=content if abstract else None,
-                    published=w.get("publication_date"),
-                    full_url=(w.get("best_oa_location") or {}).get("pdf_url"),
+        return [_work(w) for w in await _works(service, params)]
+
+
+def paper_id(url: str) -> str:
+    """« doi:10.1/x » or « openalex:W1 » for the address of a paper; empty if it is not one."""
+    if m := re.match(r"https?://(?:dx\.)?doi\.org/(10\.\S+)", url):
+        return f"doi:{m[1].lower()}"
+    if m := re.match(r"https?://arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})", url):
+        return f"doi:10.48550/arxiv.{m[1]}"
+    m = re.match(r"https?://openalex\.org/(W\d+)", url)
+    return f"openalex:{m[1]}" if m else ""
+
+
+class Citations(Engine):
+    """Not a keyword search: what the papers already found cite, and what cites them.
+
+    query.text: identifiers given by paper_id, separated by spaces.
+    """
+
+    id = "citations"
+    connector = "openalex"
+    hint = ""
+
+    async def search(self, service: Service, query: Query) -> list[Hit]:
+        seeds: list[dict[str, Any]] = []
+        for kind in ("doi", "openalex"):
+            ids = [x.split(":", 1)[1] for x in query.text.split() if x.startswith(f"{kind}:")]
+            if ids:
+                seeds += await _works(
+                    service,
+                    {
+                        "filter": f"{kind}:{'|'.join(ids)}",
+                        "per-page": 50,
+                        "select": "id,referenced_works",
+                    },
                 )
+        if not seeds:
+            return []
+        known = {w["id"] for w in seeds}
+        shared = Counter(x for w in seeds for x in w.get("referenced_works") or [])
+        cited = [x.rsplit("/", 1)[-1] for x, _ in shared.most_common(100) if x not in known]
+        back = (
+            await _works(
+                service,
+                {"filter": f"openalex:{'|'.join(cited)}", "per-page": 100, "select": FIELDS},
             )
-        return hits
+            if cited
+            else []
+        )
+        names = "|".join(x.rsplit("/", 1)[-1] for x in known)
+        ahead = await _works(
+            service,
+            {
+                "filter": f"cites:{names}",
+                "per-page": 100,
+                "sort": "cited_by_count:desc",
+                "select": FIELDS,
+            },
+        )
+        about = {*words(query.about)}
+        year = today().year
+
+        def near(w: dict[str, Any]) -> int:
+            return len(about & {*words(w.get("title") or "")})
+
+        def readable(w: dict[str, Any]) -> bool:
+            known_text = w.get("abstract_inverted_index")
+            return bool(known_text or (w.get("best_oa_location") or {}).get("pdf_url"))
+
+        # Shared by several papers, or speaking of the subject; a famous scale is neither.
+        back.sort(key=lambda w: -(2 * shared[w["id"]] + near(w)))
+        ahead.sort(
+            key=lambda w: (
+                -near(w),
+                -w.get("cited_by_count", 0) / (year + 1 - (w.get("publication_year") or year)),
+            )
+        )
+        pairs = zip_longest([w for w in back if readable(w)], [w for w in ahead if readable(w)])
+        out = {w["id"]: _work(w) for pair in pairs for w in pair if w and w["id"] not in known}
+        return list(out.values())[: query.limit]
 
 
 class SemanticScholar(Engine):

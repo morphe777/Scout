@@ -3,10 +3,13 @@
 Self-hosted research tool for AI agents: ask a question over MCP, get a sourced report. Each kind of research has its own profile, because finding the best price is not done like reviewing the scientific literature.
 
 ## Features
-- **Research in several passes**: plan, search, reading of the pages, review of what is missing, new pass, report.
-- **Profiles**: method, keywords, engines, favourite sites, volume and data table. Eleven are ready (best price, customer reviews, pain points, academic, market, news...), all editable, and you can create yours.
-- **Engines**: SearXNG, Google through Serper, Perplexity, Reddit, Hacker News, Stack Exchange, GitHub, App Store, Wikipedia, OpenAlex, Semantic Scholar, Europe PMC, Crossref, arXiv.
-- **Checked results**: a statement without a source is removed; figures and quotes are looked up again in the page, and marked when they are not found.
+- **Research in several passes**: first look, plan, search, reading of the pages, review of what is missing, new pass, report, check.
+- **More than keywords**: it also follows the links of a page back to the primary source, and the citations between papers, backwards and forwards.
+- **Profiles**: method, keywords, engines, favourite sites, volume and data table. Twelve are ready (best price, customer reviews, pain points, academic, market, news, fact-checking...), all editable, and you can create yours.
+- **Engines**: SearXNG, Google through Serper, Perplexity, Reddit, Hacker News, Stack Exchange, GitHub, App Store, French company register, Wikipedia, OpenAlex, Semantic Scholar, Europe PMC, Crossref, arXiv.
+- **Checked results**: a statement without a source is removed; figures and quotes are looked up again in the page; each key finding is compared with the passages it cites, and marked when they do not confirm it.
+- **Honest confidence**: pages that copy each other count once, a search excerpt is never worth a page read, and what only sellers say is told.
+- **Method shown**: queries, pages read and left out, independent sources behind each sub-question.
 - **Watches**: a research done again every day, week or month; each report says what changed. A run that fails is tried again.
 - **Alerts**: a JSON POST to the address of your choice when a watch ends or fails, when a question waits, when the monthly cap is near.
 - **Projects**: a label finds the researches and the costs of each of your projects.
@@ -50,7 +53,8 @@ Main tools: `list_profiles`, `start_research`, `get_research`, `get_report`, `ge
 - Quality depends on the two models chosen and on the engines connected: at least one web engine is needed.
 - Browserless opens pages in a real browser: Scout makes it refuse private addresses, but keep it on a network that cannot reach your other services.
 - When a provider gives no usage figures, or a call is cut, its cost is estimated on the high side.
-- Sites that block robots need Browserless; pages behind a login or a paywall are not read.
+- Sites that block robots need Browserless; pages behind a login or a paywall are not read: Scout then keeps the few lines given by the search engine, and says so.
+- The check of the report is made by an AI model too: it finds many weak statements, not all of them.
 
 ## Development
 Python 3.12 (FastAPI, SQLite), React, Vite, TypeScript, Tailwind CSS.
@@ -69,6 +73,8 @@ Front with hot reload on port 4642: `cd web && pnpm dev`.
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
 cd web && pnpm check && pnpm build && e2e/run.sh
 ```
+
+To compare two versions or two pairs of models on real questions (it calls the real engines and models, and spends): `SCOUT_TOKEN=... uv run python tests/bench.py --url http://localhost:4640 --out new.json`.
 
 ## License
 MIT

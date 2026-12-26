@@ -539,7 +539,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         data = views.records(store, r)
         if format == "markdown":
             spec = Profile.model_validate(r["profile"]).records
-            text = export.markdown(r, sources, data["rows"], data["groups"], spec)
+            text = export.markdown(
+                r, sources, data["rows"], data["groups"], spec, views.method(store, r)
+            )
             name = f"scout-{slug(r['plan']['title'])}.md"
             return PlainTextResponse(
                 text,
@@ -551,11 +553,12 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             "plan": r["plan"],
             "report": r["report"],
             "warnings": r["warnings"],
+            "method": views.method(store, r),
             "groups": data["groups"],
             "records_total": len(data["rows"]),
             "records": [record(x) for x in data["rows"][:50]],
             "sources": [
-                {k: s[k] for k in ("number", "url", "title", "published", "trust", "trust_reason", "kind", "bias", "partial")}
+                {k: s[k] for k in ("number", "url", "title", "published", "trust", "trust_reason", "kind", "bias", "partial", "flags", "copy_of", "facts")}
                 for s in sources if s["number"]
             ],
         }  # fmt: skip

@@ -2,6 +2,38 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.2.0] - 2026-12-27
+### Added
+- First look: a few broad queries before the plan, which now starts from the real words of the subject.
+- Links: a page read can lead to the primary source it cites.
+- Citations: from the best papers found, Scout goes to those they cite and those that cite them. Retracted papers are marked.
+- Check of the report: the answer and each key finding are compared with the passages of the sources they cite. What is not confirmed is marked, with the reason, and its confidence is lowered.
+- Facts kept with their exact words, looked up again in the page.
+- Pages that carry the same text are recognised and count as one source.
+- Method, in the research and in the exported report: queries, pages read, left out or unreadable, nature of the sources, independent sources for each sub-question.
+- Profile « Check a claim », and engine for the French company register (age, staff, published accounts).
+- A lead of the report becomes a new research in one click.
+- « Strategy » part of a profile: first look, neighbouring fields, links, citations, check of the report.
+- `tests/bench.py`: real questions to compare two versions or two pairs of models.
+
+### Changed
+- Pages are chosen among the results of every query in turn, knowing what is still missing; those turned down come last.
+- A preferred site takes at most half of the pages of a pass, any site a third.
+- The review between two passes sees what each query brought, and can add a sub-question found on the way. A sub-question without any source gets one more pass; a pass that brings almost nothing new is the last.
+- A query without any result is made again once, with fewer words.
+- A page that refuses to be read is replaced by the lines of the search engine, with a low trust. A site that refused three times in a row is left alone for 30 days.
+- Confidence of a finding: limited by the number, the nature and the independence of its sources.
+- Stack Exchange: the whole network and not only Stack Overflow. App Store: four times more reviews, low marks first. Wikipedia and Stack Exchange are read through their API.
+- Pages are read by smaller groups, to lose less of each one.
+- Texts of the profiles: contrary query, points of view, short synonyms, language of the subject.
+
+### Fixed
+- Sources that did not fit in the report could still be cited, and their number was not told.
+- The same Reddit thread, translated or not, was read twice.
+- A page forgotten by the model in a group was lost: it is read again alone.
+- Papers known only by their title no longer take the place of those that can be read.
+- Acronyms (VAT, API...) were ignored when choosing the passages of a long page.
+
 ## [0.1.0] - 2026-12-26
 ### Added
 - Research in several passes: plan, search, reading of the pages, review of what is missing, sourced report. Every statement carries its sources; a statement without a source is removed.

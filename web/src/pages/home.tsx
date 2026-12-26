@@ -128,9 +128,11 @@ function NewResearch() {
   const source = again.data;
   const start = source
     ? filledRequest(lang, { ...source, profile: source.profile_id }, source.params)
-    : { ...emptyRequest(lang), profile: search.profile ?? "" };
+    : { ...emptyRequest(lang), profile: search.profile ?? "", query: search.q ?? "" };
   // Another starting point is another form.
-  return <NewForm key={`${search.from}-${search.profile}`} start={start} open={!!source} />;
+  return (
+    <NewForm key={`${search.from}-${search.profile}-${search.q}`} start={start} open={!!source} />
+  );
 }
 
 function NewForm({ start, open }: { start: RequestForm; open: boolean }) {

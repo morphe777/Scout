@@ -106,6 +106,7 @@ async def many_pains(h: Harness) -> dict[str, Any]:
         return out
 
     h.world._read = read  # type: ignore[method-assign]
+    h.world.chosen = 25
     h.world.results = lambda q: [
         {"url": f"https://h{i}-{abs(hash(q)) % 99}.example.com/x", "title": "t", "content": "c"}
         for i in range(12)

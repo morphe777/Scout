@@ -99,7 +99,18 @@ test.describe
       await page.getByRole("link", { name: "CSV" }).click();
       expect((await download).suggestedFilename()).toMatch(/\.csv$/);
 
+      await page.getByRole("tab", { name: "Déroulé" }).click();
+      await expect(page.getByRole("heading", { name: "Méthode" })).toBeVisible();
+      await expect(page.getByText(/requêtes en 2 passages/)).toBeVisible();
+      expect(await noOverflow(page)).toBe(true);
+
       await page.getByRole("tab", { name: "Rapport" }).click();
+      const research = page.url();
+      await page.getByRole("link", { name: /^Lancer la recherche : / }).click();
+      await expect(page.getByLabel("Que veux-tu savoir ?")).toHaveValue(
+        "Watch the price in January",
+      );
+      await page.goto(research);
       await page.getByLabel("Ta question").fill("Which one is the fastest?");
       await page.getByRole("button", { name: "Demander" }).click();
       await expect(page.getByText("Which one is the fastest?")).toBeVisible();
@@ -197,6 +208,8 @@ test.describe
       await page
         .getByLabel("Sites à privilégier", { exact: true })
         .fill("https://www.discogs.com/fr\ncdandlp.com");
+      await expect(page.getByRole("switch", { name: /^Contrôler le rapport/ })).toBeChecked();
+      await page.getByRole("switch", { name: /^Suivre les liens/ }).click();
       await page.getByRole("button", { name: "Ajouter une colonne" }).click();
       await page.getByLabel("Nom de la colonne 11", { exact: true }).fill("État du disque");
       expect(await noOverflow(page)).toBe(true);
@@ -208,6 +221,7 @@ test.describe
       await expect(page.getByLabel("Nom de la colonne 11", { exact: true })).toHaveValue(
         "État du disque",
       );
+      await expect(page.getByRole("switch", { name: /^Suivre les liens/ })).toBeChecked();
       await page.getByRole("button", { name: "Supprimer", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Supprimer" }).click();
       await expect(page.getByRole("heading", { name: "Profils" })).toBeVisible();

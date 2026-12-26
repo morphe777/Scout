@@ -370,7 +370,7 @@ class Runner:
             " AND status = 'failed' AND reason = 'analysis'",
             research_id,
         ).rowcount
-        if retry and stage in ("gaps", "report"):
+        if retry and stage in ("gaps", "report", "verify"):
             stage = "read"
         self.store.update(
             research_id, status="queued", stage=stage, params=params, warnings=warnings,
@@ -427,7 +427,7 @@ class Runner:
                 "smart", "follow", prompts.system(tag),
                 prompts.follow_up(
                     question, r["query"], text, data_lines(self.store, r, TABLE),
-                    sources_digest(self.store, r["id"], DIGEST), r["params"]["language"], tag,
+                    sources_digest(self.store, r["id"], DIGEST)[0], r["params"]["language"], tag,
                 ),
                 prompts.FOLLOW_SCHEMA, MAX_TOKENS["follow"], budget.hold, r["id"], caller,
                 r["profile_id"],

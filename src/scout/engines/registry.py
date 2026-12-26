@@ -5,13 +5,21 @@ from dataclasses import dataclass
 from scout.engines.base import Engine, Option
 from scout.engines.community import (
     AppStore,
+    Companies,
     GitHub,
     HackerNews,
     Reddit,
     StackExchange,
     Wikipedia,
 )
-from scout.engines.papers import Arxiv, Crossref, EuropePMC, OpenAlex, SemanticScholar
+from scout.engines.papers import (
+    Arxiv,
+    Citations,
+    Crossref,
+    EuropePMC,
+    OpenAlex,
+    SemanticScholar,
+)
 from scout.engines.web import (
     Perplexity,
     SearXNG,
@@ -56,6 +64,7 @@ CONNECTORS = {
         Connector("crossref", "Crossref"),
         Connector("arxiv", "arXiv"),
         Connector("wikipedia", "Wikipedia"),
+        Connector("companies", "Annuaire des entreprises (France)"),
         # Not search engines: they help reading pages.
         Connector(
             "browserless", "Browserless", (Option("url", required=True), Option("token", True))
@@ -84,8 +93,12 @@ ENGINES: dict[str, Engine] = {
         EuropePMC(),
         Crossref(),
         Arxiv(),
+        Companies(),
     )
 }
+
+# Used by the program itself, never offered to the planner nor in a profile.
+INTERNAL: dict[str, Engine] = {"citations": Citations()}
 
 # General web engines, the free one first: any of them does the work of the others.
 WEB = ["searxng", "serper", "perplexity"]

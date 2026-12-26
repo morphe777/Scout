@@ -1,0 +1,32 @@
+[
+  {
+    "id": "official_figure",
+    "profile": "rules",
+    "query": "Quel est le plafond des versements sur un Livret A pour un particulier, et que se passe-t-il quand les intérêts le font dépasser ?",
+    "expect": ["22[ \\u00a0\\u202f.]?950", "intérêts"]
+  },
+  {
+    "id": "false_belief",
+    "profile": "general",
+    "query": "Can the Great Wall of China be seen from the Moon with the naked eye? Where does this belief come from?",
+    "expect": ["\\b(no|not|cannot|false|myth|non|faux|mythe)\\b", "1932|Ripley|Stukeley|1754", "Apollo|astronaut|Aldrin"]
+  },
+  {
+    "id": "science",
+    "profile": "academic",
+    "query": "How much does physical exercise reduce symptoms of depression in adults, according to meta-analyses, and how solid is this evidence?",
+    "expect": ["Cooney|Schuch|Noetel|Clegg", "SMD|DMS|standardi[sz]ed|standardisée|Hedges|effect size|taille d.effet", "bias|certainty|heterogeneity|biais|certitude|hétérogénéité"]
+  },
+  {
+    "id": "technical",
+    "profile": "tech",
+    "query": "SQLite in WAL mode: how many processes can write at the same time, and does it work on a network file system?",
+    "expect": ["(one|single|1) writer|at a time|only one|un seul|à la fois", "network|NFS|SMB|réseau", "shared memory|same (host|machine|computer)|mémoire partagée|même (hôte|machine)"]
+  },
+  {
+    "id": "lived_problem",
+    "profile": "pain_points",
+    "query": "What frustrates freelancers most when it comes to getting paid by their clients?",
+    "expect": ["late|retard", "invoice|factur", "deposit|upfront|contract|acompte|contrat"]
+  }
+]
