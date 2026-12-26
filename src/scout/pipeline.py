@@ -591,12 +591,22 @@ class Pipeline:
             size += length
         alone = [[row] for row in rows if not row["content"] or row["full_url"]]
 
+        excerpts: list[dict[str, Any]] = []
+
         async def one(batch: list[dict[str, Any]]) -> None:
             async with gate:
                 self.check_stop()
-                await self.read_batch(batch)
+                excerpts.extend(await self.read_batch(batch))
+
+        async def few(batch: list[dict[str, Any]]) -> None:
+            async with gate:
+                self.check_stop()
+                await self.analyse(batch)
 
         await self.together([one(b) for b in [*batches, *alone]])
+        # A few lines each: one call for several, once every page was tried.
+        groups = [excerpts[i : i + PER_CALL] for i in range(0, len(excerpts), PER_CALL)]
+        await self.together([few(g) for g in groups])
         self.store.event(self.id, "read", iteration=self.iteration, used=self.used())
         return "gaps"
 
@@ -607,7 +617,8 @@ class Pipeline:
             )
         )
 
-    async def read_batch(self, batch: list[dict[str, Any]]) -> None:
+    async def read_batch(self, batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Returns the page that refused, when an excerpt of it is left to analyse."""
         for source in batch:
             source["sketch"] = []  # the column holds text, and an excerpt is never compared
             try:
@@ -615,8 +626,10 @@ class Pipeline:
             except ReadError as e:
                 if e.reason in ("private", "address", "missing") or not self.excerpt(source):
                     self.fail_source(source["id"], e.reason)
-                    return
+                    return []
+                return batch  # only a page alone can refuse
         await self.analyse(batch)
+        return []
 
     def excerpt(self, source: dict[str, Any]) -> bool:
         """R-45: a page that refuses is not lost when the engine gave some of its text. What it

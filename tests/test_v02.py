@@ -356,6 +356,26 @@ async def test_r17_a_copy_is_not_a_second_source(h: Harness) -> None:
     assert "same text as [1]" in report
 
 
+async def test_excerpts_are_read_together(h: Harness) -> None:
+    h.world.results = lambda q: [  # type: ignore[method-assign]
+        {
+            "url": f"https://walled{i}.example.com/x",
+            "title": f"W{i}",
+            "content": f"Delivered in 2 days, shop {i}. " * 4,
+        }
+        for i in range(8)
+    ]
+    h.world.chosen = 25
+    h.store.save_connector("serper", False, {}, 0)
+    h.services.web = h.services.reader.web = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(403))
+    )
+    r = await h.research(depth="quick")
+    rows = h.store.all("SELECT status, partial FROM sources WHERE research_id = ?", r["id"])
+    assert [(x["status"], x["partial"]) for x in rows if x["status"] != "found"] == [("used", "snippet")] * 8  # fmt: skip
+    assert [s for s, _ in h.world.prompts].count("read") == 2
+
+
 async def test_an_excerpt_among_long_pages(h: Harness) -> None:
     body = f"<html><body><article><p>{ARTICLE}</p></article></body></html>"
     h.world.results = lambda q: [  # type: ignore[method-assign]
