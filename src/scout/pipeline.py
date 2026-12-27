@@ -440,7 +440,8 @@ class Pipeline:
         widened = None
         try:
             hits = await ask(query)
-            if not hits and not papers and (shorter := widen(text)) not in ("", text):  # R-44
+            shorter = widen(text)  # R-44
+            if not hits and not papers and shorter and (shorter != text or site):
                 widened = shorter
                 hits = await ask(Query(shorter, "", *astuple(query)[2:]))
         except EngineError as e:

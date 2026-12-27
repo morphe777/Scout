@@ -489,6 +489,7 @@ def verify(items: list[tuple[str, str]], lang: str, tag: str) -> str:
     )
     return f"""You check a report that somebody else wrote. For each numbered statement, compare it with the passages of the sources it cites, and with nothing else: neither your memory nor what seems likely.
 `verdict`: supported = the passages say it, figures, dates and conditions included; partly = they say a part of it, or something weaker or narrower; unsupported = they do not say it, or say the contrary.
+Judge what the statement says of the world. Leave aside what it says of the research itself (what was read or not found, how sure it is, its own calculation when shown), its advice, and mere differences of wording or detail: they never lower a verdict. `partly` is for a figure, date, name, cause or scope that matters and that the passages do not give.
 `reason`: when it is not supported, what differs, in one short sentence in {language(lang)}; empty otherwise.
 One entry of `checks` per statement.
 

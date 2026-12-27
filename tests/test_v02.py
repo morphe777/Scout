@@ -160,6 +160,20 @@ async def test_r44_an_empty_query_is_made_again_once(h: Harness) -> None:
     assert "nothing; « Widget price searxng » brought 3 results, 3 useful" in gaps
 
 
+async def test_r44_the_site_is_dropped_too(h: Harness) -> None:
+    real, plan = h.world.results, h.world._plan
+    h.world.results = lambda q: [] if "site:" in q else real(q)  # type: ignore[method-assign]
+
+    def one(user: str, schema: Any) -> Any:
+        query = {"engine": "searxng", "text": "widget price", "site": "none.example", "language": "en", "angle": "x"}  # fmt: skip
+        return {**plan(user, schema), "queries": [query]}
+
+    h.world._plan = one  # type: ignore[method-assign]
+    r = await h.research(depth="quick")
+    row = h.store.one("SELECT widened, results FROM queries WHERE research_id = ?", r["id"])
+    assert row == {"widened": "widget price", "results": 3}
+
+
 async def test_the_review_sees_what_each_query_brought(h: Harness) -> None:
     await h.research()
     gaps = next(text for step, text in h.world.prompts if step == "gaps")
