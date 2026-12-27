@@ -38,7 +38,39 @@ def score(
         "seconds": detail["active_s"],
         "eur": round(detail["cost_eur"], 3),
         "warnings": [w["code"] for w in report["warnings"]],
+        "types": by_type(detail["costs"]),
     }
+
+
+def by_type(costs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """What each type of call cost, with the models that served."""
+    out: dict[str, dict[str, Any]] = {}
+    for c in costs:
+        if not c.get("type"):  # a search, or a version older than 0.3
+            continue
+        t = out.setdefault(c["type"], {"eur": 0.0, "seconds": 0.0, "calls": 0, "errors": 0, "models": []})  # fmt: skip
+        t["eur"] = round(t["eur"] + c["eur"], 4)
+        t["seconds"] = round(t["seconds"] + c["ms"] / 1000, 1)
+        t["calls"] += c["calls"]
+        t["errors"] += c["errors"]
+        t["models"] = sorted({*t["models"], c["model"]})
+    return out
+
+
+def show_types(rows: list[dict[str, Any]]) -> None:
+    """All the questions together, one line per type of call."""
+    total: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        for name, t in r.get("types", {}).items():
+            total.setdefault(name, []).append(t)
+    if total:
+        print("\ntype | eur | seconds per call | calls | errors | models")
+    for name, parts in total.items():
+        calls = sum(t["calls"] for t in parts)
+        seconds = sum(t["seconds"] for t in parts) / max(1, calls)
+        models = sorted({m for t in parts for m in t["models"]})
+        eur, errors = sum(t["eur"] for t in parts), sum(t["errors"] for t in parts)
+        print(f"{name} | {eur:.3f} | {seconds:.1f} | {calls} | {errors} | {', '.join(models)}")
 
 
 async def one(client: httpx.AsyncClient, question: dict[str, Any], depth: str) -> dict[str, Any]:
@@ -68,6 +100,7 @@ def show(rows: list[dict[str, Any]]) -> None:
     print(" | ".join(keys))
     for r in rows:
         print(" | ".join(str(r.get(k, "-")) for k in keys), r.get("error") or "")
+    show_types(rows)
 
 
 def main() -> None:

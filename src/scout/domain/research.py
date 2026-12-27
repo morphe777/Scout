@@ -14,6 +14,8 @@ R-37  The model that chooses the pages is shown the results of every query in tu
 R-38  « Enough » is not only an opinion: a sub-question without any source gets one more pass, once;
       a pass that brought less than 2 new sources is the last one.
 R-44  A query without any result is made again once, with fewer words.
+R-44b A query on a site and a period that brings nothing is first made again without the period: the
+      site matters more, and what is too old is marked. The whole web, after that, keeps the period.
 R-45  A page that refuses to be read is replaced by the lines the search engine gave, if any; the
       reader of the report is told, and their trust is limited.
 R-46  A site that refused three readings in a row is not tried again for 30 days, unless the

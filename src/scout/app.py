@@ -34,6 +34,7 @@ from scout.access import ACCESS, PUBLIC, allowed
 from scout.config import Settings
 from scout.db import check_data_dir, migrate, open_database, transaction
 from scout.domain.budget import Budget
+from scout.domain.calls import TYPE_OF, CallType, ModelChoice, TypeModels
 from scout.domain.clock import PARIS, month_start, now, today
 from scout.domain.errors import EngineError, LLMError, ScoutError
 from scout.domain.passages import fold
@@ -107,6 +108,8 @@ class ResearchIn(Body):
     sites: list[Site] = Field(default=[], max_length=20)
     # Pages to read first, whatever the engines find.
     urls: list[str] = Field(default=[], max_length=10)
+    # R-82: only the AI providers that the person trusts. The engines still see the queries.
+    confidential: bool = False
 
     @field_validator("urls")
     @classmethod
@@ -184,15 +187,10 @@ class ProviderIn(Body):
     # null: keep the saved key.
     api_key: str | None = Field(default=None, max_length=500)
     free: bool = False
+    # May serve the confidential researches.
+    trusted: bool = False
     max_parallel: int = Field(default=4, ge=1, le=32)
     timeout_s: int = Field(default=600, ge=10, le=1800)
-
-
-class ModelIn(Body):
-    provider_id: int
-    model: str = Field(min_length=1, max_length=200)
-    input_usd: float | None = Field(default=None, ge=0, le=1000)
-    output_usd: float | None = Field(default=None, ge=0, le=1000)
 
 
 class SettingsIn(Body):
@@ -206,8 +204,10 @@ class SettingsIn(Body):
     page_chars: int = Field(default=24000, ge=4000, le=200000)
     cache_days: int = Field(default=7, ge=0, le=365)
     retention_days: int | None = Field(default=None, ge=1, le=36500)
-    fast_model: ModelIn | None = None
-    smart_model: ModelIn | None = None
+    fast_model: ModelChoice | None = None
+    smart_model: ModelChoice | None = None
+    # The types sent change, the others stay.
+    call_models: dict[CallType, TypeModels] = {}
     webhook_url: str = Field(default="", max_length=1000, pattern=r"^(https?://\S+)?$")
     public_url: str = Field(default="", max_length=300, pattern=r"^(https?://\S+)?$")
 
@@ -709,6 +709,8 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     def check_profile(p: Profile) -> None:
         if unknown := [e for e in p.engines if e not in ENGINES]:
             raise ScoutError("unknown_engine", unknown[0], 422)
+        for kind, choice in p.models.items():
+            check_model(kind, choice.model_dump())
 
     @api.post("/profiles", status_code=201)
     async def create_profile(body: ProfileIn) -> dict[str, Any]:
@@ -805,14 +807,18 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     # ---- administration ----
 
     @api.get("/info")
-    async def info() -> dict[str, Any]:
-        s = store.settings()
+    async def info(s: Srv) -> dict[str, Any]:
+        try:
+            s.ready_for()
+            ready = True
+        except ScoutError:
+            ready = False
         return {
             "version": __version__,
             "commit": settings.commit,
             "running": store.value("SELECT count(*) FROM researches WHERE status = 'running'"),
             "queued": store.value("SELECT count(*) FROM researches WHERE status = 'queued'"),
-            "models_ready": s["fast_model"] is not None and s["smart_model"] is not None,
+            "models_ready": ready,
             "engines_ready": sum(store.ready(e.connector) for e in ENGINES.values()),
             "web_ready": any(store.ready(c) for c in WEB),
             "keys_encrypted": store.vault.encrypted,
@@ -874,6 +880,19 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                 *span,
             )
 
+        def by_type() -> list[dict[str, Any]]:
+            """What each type of call costs, how long it takes and how often it fails."""
+            cases = " ".join(f"WHEN '{step}' THEN '{kind}'" for step, kind in TYPE_OF.items())
+            return store.all(
+                f"""SELECT CASE step {cases} END AS name, sum(cost_eur) AS eur, count(*) AS calls,
+                    sum(input_tokens + output_tokens) AS tokens, sum(error IS NOT NULL) AS errors,
+                    coalesce(avg(CASE WHEN error IS NULL THEN ms END), 0) AS avg_ms,
+                    count(DISTINCT research_id) AS researches
+                    FROM calls WHERE kind = 'llm' AND at >= ? AND at < ?
+                    GROUP BY 1 HAVING name IS NOT NULL ORDER BY eur DESC, calls DESC""",  # noqa: S608
+                *span,
+            )
+
         days: dict[str, float] = {}
         for c in store.all("SELECT at, cost_eur FROM calls WHERE at >= ? AND at < ?", *span):
             day = today(c["at"]).isoformat()
@@ -889,6 +908,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             "month_cap_eur": store.settings()["month_cap_eur"],
             "days": [{"day": d, "eur": e} for d, e in sorted(days.items())],
             "by_service": by("CASE kind WHEN 'llm' THEN model ELSE service END"),
+            "by_type": by_type(),
             "by_profile": by("profile_id"),
             "by_caller": by("caller"),
             "by_project": by("project"),
@@ -900,7 +920,20 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     @api.get("/settings")
     async def get_settings(s: Srv) -> dict[str, Any]:
         error = s.notifier.error
-        return {**store.settings(), "language": store.language(), "webhook_error": error}
+        return {
+            **store.settings(),
+            "language": store.language(),
+            "webhook_error": error,
+            "same_checker": same_checker(s),
+        }
+
+    def same_checker(s: Services) -> bool:
+        """The report is checked by the model that wrote it: it would miss its own mistakes."""
+        try:
+            a, b = (s.models(kind)[0] for kind in ("writing", "checking"))
+        except ScoutError:
+            return False
+        return (a.provider, a.model) == (b.provider, b.model)
 
     @api.post("/settings/webhook/test")
     async def test_webhook(s: Srv) -> dict[str, bool]:
@@ -909,18 +942,25 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         await s.notifier.test()
         return {"ok": True}
 
+    def check_model(place: str, choice: dict[str, Any] | None) -> None:
+        """Without a price, no cap could be kept."""
+        if choice is None or store.provider(choice["provider_id"])["free"]:
+            return
+        if None in (choice["input_usd"], choice["output_usd"]):
+            raise ScoutError("price_needed", place, 422)
+
     @api.put("/settings")
     async def put_settings(body: SettingsIn, runner: Queue, s: Srv) -> dict[str, Any]:
         values = body.model_dump(include=body.model_fields_set)
         for role in ("fast_model", "smart_model"):
-            choice = values.get(role)
-            if choice is None:
-                continue
-            free = store.provider(choice["provider_id"])["free"]
-            if not free and (choice["input_usd"] is None or choice["output_usd"] is None):
-                # Without a price, no cap could be kept.
-                raise ScoutError("price_needed", role, 422)
+            check_model(role, values.get(role))
+        for kind, own in values.get("call_models", {}).items():
+            check_model(kind, own["model"])
+            check_model(kind, own["backup"])
+        if "call_models" in values:
+            values["call_models"] = store.settings()["call_models"] | values["call_models"]
         store.save_settings(values)
+        s.down.clear()  # what was changed may have repaired it
         runner.wake()
         return await get_settings(s)
 
@@ -973,7 +1013,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     def save_provider(body: ProviderIn, provider_id: int | None) -> None:
         values: dict[str, Any] = body.model_dump(exclude={"api_key"})
-        values["free"] = int(body.free)
+        values |= {"free": int(body.free), "trusted": int(body.trusted)}
         if body.api_key is not None:
             values["api_key"] = store.vault.seal(body.api_key.strip())
         try:
@@ -996,25 +1036,22 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return {"ok": True}
 
     @api.put("/providers/{provider_id}")
-    async def put_provider(provider_id: int, body: ProviderIn) -> dict[str, bool]:
+    async def put_provider(provider_id: int, body: ProviderIn, s: Srv) -> dict[str, bool]:
         store.provider(provider_id)
-        s = store.settings()
-        for role in ("fast_model", "smart_model"):
-            choice = s[role] or {}
-            unknown = None in (choice.get("input_usd"), choice.get("output_usd"))
-            if not body.free and choice.get("provider_id") == provider_id and unknown:
-                raise ScoutError("price_needed", role, 422)
+        for place, choice in store.model_choices():
+            unknown = None in (choice["input_usd"], choice["output_usd"])
+            if not body.free and choice["provider_id"] == provider_id and unknown:
+                raise ScoutError("price_needed", place, 422)
         save_provider(body, provider_id)
+        s.down.clear()
         return {"ok": True}
 
     @api.delete("/providers/{provider_id}")
     async def delete_provider(provider_id: int) -> dict[str, bool]:
         store.provider(provider_id)
-        s = store.settings()
-        if any(
-            (s[k] or {}).get("provider_id") == provider_id for k in ("fast_model", "smart_model")
-        ):
-            raise ScoutError("provider_used", status=409)
+        used = [place for place, c in store.model_choices() if c["provider_id"] == provider_id]
+        if used:
+            raise ScoutError("provider_used", ", ".join(dict.fromkeys(used)), 409)
         store.run("DELETE FROM providers WHERE id = ?", provider_id)
         return {"ok": True}
 
@@ -1024,7 +1061,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return await s.llm.models(p["base_url"], p["api_key"])
 
     @api.post("/models/test")
-    async def test_model(body: ModelIn, s: Srv) -> dict[str, Any]:
+    async def test_model(body: ModelChoice, s: Srv) -> dict[str, Any]:
         """One real, tiny call that needs a structured answer."""
         model = s.build_model(body.model_dump())
         seen: dict[str, Any] = {}

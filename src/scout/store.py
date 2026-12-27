@@ -28,6 +28,8 @@ DEFAULTS: dict[str, Any] = {
     "retention_days": None,
     "fast_model": None,
     "smart_model": None,
+    # Type of call -> its model and its backup.
+    "call_models": {},
     # Alerts: where to post them, and the address of the app for their link.
     "webhook_url": "",
     "public_url": "",
@@ -159,7 +161,7 @@ class Store:
         rows = self.all("SELECT * FROM providers ORDER BY name")
         for r in rows:
             r["has_key"] = bool(self.vault.open(r.pop("api_key")))
-            r["free"] = bool(r["free"])
+            r["free"], r["trusted"] = bool(r["free"]), bool(r["trusted"])
         return rows
 
     def provider(self, provider_id: int) -> dict[str, Any]:
@@ -168,6 +170,16 @@ class Store:
             raise ScoutError("unknown_provider", status=404)
         row["api_key"] = self.vault.open(row["api_key"])
         return row
+
+    def model_choices(self) -> list[tuple[str, dict[str, Any]]]:
+        """Every model chosen somewhere, with the name of its place."""
+        s = self.settings()
+        out = [(k, s[k]) for k in ("fast_model", "smart_model")]
+        for kind, choice in s["call_models"].items():
+            out += [(kind, choice["model"]), (kind, choice["backup"])]
+        for r in self.all("SELECT id FROM profiles WHERE data IS NOT NULL"):
+            out += [(r["id"], c) for c in self.profile_models(r["id"]).values()]
+        return [(place, c) for place, c in out if c]
 
     # ---- connectors and engines ----
 
@@ -275,6 +287,11 @@ class Store:
             raise ScoutError("unknown_profile", profile_id, 404)
         return found
 
+    def profile_models(self, profile_id: str) -> dict[str, dict[str, Any]]:
+        """The exceptions of a profile, as they are now; none if it is gone."""
+        data = self.value("SELECT data FROM profiles WHERE id = ?", profile_id)
+        return json.loads(data).get("models", {}) if data else {}
+
     def save_profile(self, profile_id: str, enabled: bool, data: Profile | None) -> None:
         self.run(
             "INSERT OR REPLACE INTO profiles (id, enabled, data, updated_at) VALUES (?, ?, ?, ?)",
@@ -317,6 +334,13 @@ class Store:
             "INSERT INTO events (research_id, at, level, code, data) VALUES (?, ?, ?, ?, ?)",
             research_id, now(), level, code, json.dumps(data, ensure_ascii=False),
         )  # fmt: skip
+
+    def event_once(self, research_id: str, code: str, level: str, **data: Any) -> None:
+        known = self.all(
+            "SELECT data FROM events WHERE research_id = ? AND code = ?", research_id, code
+        )
+        if data not in [json.loads(r["data"]) for r in known]:
+            self.event(research_id, code, level, **data)
 
     def research(self, research_id: str) -> dict[str, Any]:
         row = self.one("SELECT * FROM researches WHERE id = ?", research_id)

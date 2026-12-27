@@ -15,7 +15,8 @@ Self-hosted research tool for AI agents: ask a question over MCP, get a sourced 
 - **Projects**: a label finds the researches and the costs of each of your projects.
 - **Spending caps** per research, month, token and project, checked before each paid call, or unlimited.
 - **Access**: one token per agent, read or write, with an optional end date and cap; it can be changed, renewed or revoked.
-- Any OpenAI-compatible provider for the two AI models: a cheap one reads the pages, a strong one plans and writes.
+- **AI models**: any OpenAI-compatible provider. Two are enough, a fast one and a strong one; each type of call (reflection, sorting, reading, writing, check) can have its own, with a backup if the provider is down, and a profile can have its exceptions.
+- **Confidential researches**: only the AI providers you trust are used, at every step, or the research is refused. The keywords still go to the search engines.
 - Interface in French and English, phone and computer.
 
 ## Install
@@ -50,7 +51,7 @@ claude mcp add --transport http scout https://scout-mcp.example.test/ --header "
 Main tools: `list_profiles`, `start_research`, `get_research`, `get_report`, `get_records`, `ask_research`, `list_researches`, `list_watches`, `quick_search`, `read_page`.
 
 ## Limits
-- Quality depends on the two models chosen and on the engines connected: at least one web engine is needed.
+- Quality depends on the models chosen and on the engines connected: at least one web engine is needed.
 - Browserless opens pages in a real browser: Scout makes it refuse private addresses, but keep it on a network that cannot reach your other services.
 - When a provider gives no usage figures, or a call is cut, its cost is estimated on the high side.
 - Sites that block robots need Browserless; pages behind a login or a paywall are not read: Scout then keeps the few lines given by the search engine, and says so.

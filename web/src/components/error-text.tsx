@@ -2,7 +2,14 @@ import { ApiError } from "@/api";
 import { type Key, useI18n } from "@/i18n";
 
 // Their detail is an identifier that says nothing more to a person.
-const QUIET = new Set(["llm_not_set", "price_needed", "unknown_research", "unknown_profile"]);
+const QUIET = new Set([
+  "llm_not_set",
+  "price_needed",
+  "unknown_research",
+  "unknown_profile",
+  "not_confidential",
+  "provider_used",
+]);
 
 export function useErrorText() {
   const { t } = useI18n();

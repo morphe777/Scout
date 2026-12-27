@@ -50,6 +50,8 @@ HINTS = {
     "budget_project": "monthly cap of this project reached: only the owner can raise it",
     "budget_research": "cap of the research too low for this work",
     "llm_not_set": "the owner has not chosen the AI models yet",
+    "not_confidential": "no trusted AI provider for this type of call: only the owner can allow one;"
+    " never start it again as not confidential without their consent",
     "no_engine": "no search engine of this profile is connected: try another profile",
     "unknown_profile": "see list_profiles",
     "unknown_research": "see list_researches",
@@ -111,6 +113,7 @@ def build_mcp(api: Any) -> Any:
         languages: list[str] | None = None,
         sites: list[str] | None = None,
         urls: list[str] | None = None,
+        confidential: bool = False,
     ) -> Any:
         """Start a research and return its id at once. Needs a write token.
 
@@ -128,12 +131,16 @@ def build_mcp(api: Any) -> Any:
         to follow the profile. Another country alone also changes the languages and drops the
         shops of the usual country.
         urls: up to 10 pages to read first, whatever the engines find.
+        confidential: true when the request or its context holds private information: only the AI
+        providers that the owner trusts are used, at every step. The keywords still go to the
+        search engines: never put a secret in the query.
         """
         body = {
             "query": query, "profile": profile, "context": context, "depth": depth,
             "language": language, "max_cost_eur": max_cost_eur, "can_ask": can_ask,
             "project": project, "max_age_days": max_age_days, "country": country,
             "languages": languages or [], "sites": sites or [], "urls": urls or [],
+            "confidential": confidential,
         }  # fmt: skip
         r = await call("POST", "/researches", json=body)
         return {k: r[k] for k in ("id", "profile_id", "status")}
@@ -149,7 +156,7 @@ def build_mcp(api: Any) -> Any:
         """
         r = await call("GET", f"/researches/{research_id}", params={"wait": wait_seconds})
         keys = ("id", "title", "status", "stage", "profile_id", "depth", "progress", "questions",
-                "warnings", "error", "error_detail", "cost_eur", "created_at", "finished_at", "answer", "project")  # fmt: skip
+                "warnings", "error", "error_detail", "cost_eur", "created_at", "finished_at", "answer", "project", "confidential")  # fmt: skip
         follow = ("question", "status", "answer", "enough", "error")
         return {
             **{k: r[k] for k in keys},

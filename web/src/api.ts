@@ -87,6 +87,8 @@ export type Summary = {
   status: Status;
   stage: Stage;
   depth: Depth;
+  // Only the trusted AI providers were used.
+  confidential: boolean;
   created_at: string;
   finished_at: string | null;
   active_s: number;
@@ -100,6 +102,10 @@ export type Warning = {
   engine?: string;
   engines?: string[];
   error?: string;
+  // A backup that took over.
+  type?: CallType;
+  model?: string;
+  backup?: string;
   count?: number;
   failed?: number;
   total?: number;
@@ -162,6 +168,8 @@ export type ResearchQuery = {
   error: string | null;
   // The shorter query made when this one found nothing.
   widened: string | null;
+  // Made again without the period, on the same site.
+  undated: number;
 };
 export type RequestParams = {
   depth: Depth;
@@ -176,6 +184,7 @@ export type RequestParams = {
   languages?: string[];
   sites?: string[];
   urls?: string[];
+  confidential?: boolean;
 };
 export type Watch = {
   id: number;
@@ -234,6 +243,8 @@ export type Detail = Summary & {
     service: string;
     model: string;
     step: string;
+    type: CallType | null;
+    ms: number;
     calls: number;
     input_tokens: number;
     output_tokens: number;
@@ -337,6 +348,8 @@ export type Profile = {
   pages: number;
   max_cost_eur: number | null;
   records: RecordSpec | null;
+  // Exceptions to the general models.
+  models: Partial<Record<CallType, ModelChoice>>;
 };
 export type ProfileRow = {
   id: string;
@@ -367,6 +380,8 @@ export type Provider = {
   base_url: string;
   has_key: boolean;
   free: boolean;
+  // May serve the confidential researches.
+  trusted: boolean;
   max_parallel: number;
   timeout_s: number;
 };
@@ -376,6 +391,10 @@ export type ModelChoice = {
   input_usd: number | null;
   output_usd: number | null;
 };
+export const CALL_TYPES = ["reflection", "sorting", "reading", "writing", "checking"] as const;
+export type CallType = (typeof CALL_TYPES)[number];
+// null: the fast or the strong model; no backup.
+export type TypeModels = { model: ModelChoice | null; backup: ModelChoice | null };
 export type ProviderModel = {
   id: string;
   input_usd: number | null;
@@ -394,6 +413,9 @@ export type Settings = {
   retention_days: number | null;
   fast_model: ModelChoice | null;
   smart_model: ModelChoice | null;
+  call_models: Partial<Record<CallType, TypeModels>>;
+  // The report would be checked by the model that wrote it.
+  same_checker: boolean;
   webhook_url: string;
   public_url: string;
   webhook_error: string | null;
@@ -419,6 +441,8 @@ export type SpendingLine = {
   tokens: number;
   errors: number;
   researches: number;
+  // By type of call only.
+  avg_ms?: number;
 };
 export type Spending = {
   month: string;
@@ -426,6 +450,7 @@ export type Spending = {
   estimated_eur: number;
   month_cap_eur: number | null;
   days: { day: string; eur: number }[];
+  by_type: SpendingLine[];
   by_service: SpendingLine[];
   by_profile: SpendingLine[];
   by_caller: SpendingLine[];

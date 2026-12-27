@@ -199,6 +199,80 @@ test.describe
       expect((await me(renewed)).status()).toBe(401);
     });
 
+    test("a model for one type of call, a backup, then a confidential research", async ({
+      page,
+    }, info) => {
+      test.skip(info.project.name !== "desktop", "the settings are shared");
+      await login(page, "/administration");
+      const dialog = page.getByRole("dialog");
+      await page.getByRole("button", { name: "Modifier : Lecture" }).click();
+      await dialog.getByRole("switch", { name: /^Un modèle propre à ce type/ }).click();
+      await dialog.locator("#own-model").fill("smart-1");
+      await expect(dialog.locator("#own-input")).toHaveValue("3");
+      await dialog.getByRole("switch", { name: /^Un modèle de secours/ }).click();
+      await dialog.locator("#backup-model").fill("fast-1");
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText("smart-1 (Fake)", { exact: true })).toBeVisible();
+      await expect(page.getByText("Secours : fast-1 (Fake)")).toBeVisible();
+
+      // The checker must not be the writer.
+      const alert = page.getByText(/Le contrôle et la rédaction utilisent le même modèle/);
+      await expect(alert).toBeHidden();
+      await page.getByRole("button", { name: "Modifier : Contrôle" }).click();
+      await dialog.getByRole("switch", { name: /^Un modèle propre à ce type/ }).click();
+      await dialog.locator("#own-model").fill("smart-1");
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(alert).toBeVisible();
+      await page.getByRole("button", { name: "Modifier : Contrôle" }).click();
+      await dialog.getByRole("switch", { name: /^Un modèle propre à ce type/ }).click();
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(alert).toBeHidden();
+
+      // Confidential: refused, then allowed once the provider is trusted.
+      const start = async () => {
+        await page.goto("/");
+        await page.getByLabel("Que veux-tu savoir ?").fill("Widget X200 confidentiel");
+        await page.getByRole("button", { name: "Contexte et options" }).click();
+        await page.getByRole("switch", { name: /^Recherche confidentielle/ }).click();
+        await page.getByRole("button", { name: "Lancer la recherche" }).click();
+      };
+      await start();
+      await expect(page.getByText(/Recherche confidentielle impossible/)).toBeVisible();
+      await page.goto("/administration");
+      await page.getByRole("button", { name: "Modifier", exact: true }).first().click();
+      await dialog.getByRole("switch", { name: /^Autorisé pour les recherches/ }).click();
+      await dialog.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(dialog).toBeHidden();
+      await start();
+      await expect(page.getByText("Confidentielle", { exact: true })).toBeVisible();
+      await expect(page.getByText("Terminée", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await page.goto("/spending");
+      await expect(page.getByRole("heading", { name: "Par type d'appel d'IA" })).toBeVisible();
+    });
+
+    test("a profile: an exception, never saved without the profile", async ({ page }, info) => {
+      const name = `Exception ${info.project.name}`;
+      await login(page, "/profiles/best_price");
+      await page.getByRole("link", { name: "Dupliquer" }).click();
+      await page.getByLabel("Nom", { exact: true }).fill(name);
+      await page.getByRole("button", { name: "Modifier : Rédaction" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("switch", { name: /^Un autre modèle pour ce profil/ }).click();
+      await dialog.locator("#own-model").fill("smart-1");
+      expect(await noOverflow(page)).toBe(true);
+      await dialog.getByRole("button", { name: "Appliquer" }).click();
+      await expect(dialog).toBeHidden();
+      // Still on the form: the window did not send it.
+      await expect(page.getByLabel("Nom", { exact: true })).toHaveValue(name);
+      await page.getByRole("button", { name: "Enregistrer" }).click();
+      await page.getByRole("link", { name }).click();
+      await expect(page.getByText("smart-1 (Fake)")).toBeVisible();
+      await page.getByRole("button", { name: "Supprimer", exact: true }).click();
+      await dialog.getByRole("button", { name: "Supprimer" }).click();
+      await expect(page.getByRole("link", { name })).toHaveCount(0);
+    });
+
     test("a profile: copied, changed, deleted", async ({ page }, info) => {
       const name = `Vinyles ${info.project.name}`;
       await login(page, "/profiles/best_price");

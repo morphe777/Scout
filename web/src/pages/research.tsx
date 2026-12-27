@@ -876,6 +876,11 @@ function PathTab({ r }: { r: Detail }) {
               render: (q) => (
                 <>
                   {q.engine === "citations" ? t("path.citations") : q.text}
+                  {q.undated === 1 && (
+                    <span className="block text-[13px] text-muted-foreground">
+                      {t("path.undated")}
+                    </span>
+                  )}
                   {q.widened !== null && (
                     <span className="block text-[13px] text-muted-foreground">
                       {t("path.widened", { text: q.widened })}
@@ -1105,6 +1110,7 @@ export function ResearchPage() {
         text={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <StatusBadge status={r.status} />
+            {r.confidential && <Badge>{t("research.confidential")}</Badge>}
             <span>
               {r.profile_name || t("new.profile.auto")} · {t(`depth.${r.depth}`)} ·{" "}
               {dateTime(lang, r.created_at)}

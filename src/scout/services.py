@@ -11,8 +11,9 @@ import httpx
 
 from scout.config import Settings
 from scout.domain.budget import Budget, Hold, Limit, effective_cap
+from scout.domain.calls import BASE, TYPE_OF, CallType, is_down
 from scout.domain.clock import absolute, now
-from scout.domain.errors import EngineError, ScoutError
+from scout.domain.errors import EngineError, LLMError, ScoutError
 from scout.domain.urls import domain_of
 from scout.engines.base import Hit, Pace, Query, Service
 from scout.engines.registry import ENGINES, INTERNAL
@@ -22,7 +23,7 @@ from scout.notify import Notifier
 from scout.reader import Page, Reader
 from scout.store import Store
 
-ROLES = {"fast": "fast_model", "smart": "smart_model"}
+BACKUP_S = 300  # the backup serves so long before the first model is tried again
 UNREADABLE = 3  # refusals in a row
 UNREADABLE_DAYS = 30
 UI = "admin"  # the person, in the interface
@@ -48,6 +49,7 @@ class Services:
         self.holds: dict[tuple[str, str], Hold] = {}
         self.notifier = Notifier(store, self.client)
         self._gates: dict[tuple[int, int], asyncio.Semaphore] = {}
+        self.down: dict[tuple[str, str], float] = {}  # provider and model -> until when
 
     async def close(self) -> None:
         await self.client.aclose()
@@ -60,11 +62,34 @@ class Services:
 
     # ---- models ----
 
-    def model(self, role: str) -> Model:
-        choice = self.store.settings()[ROLES[role]]
-        if choice is None:
-            raise ScoutError("llm_not_set", role, 409)
-        return self.build_model(choice)
+    def models(
+        self, kind: CallType, profile_id: str = "", confidential: bool = False
+    ) -> list[Model]:
+        """R-80, R-82: those that may serve, the first one first. A model that just failed goes
+        after the others."""
+        s = self.store.settings()
+        own = s["call_models"].get(kind) or {}
+        wanted = [
+            self.store.profile_models(profile_id).get(kind),
+            own.get("model") or s[BASE[kind]],
+            own.get("backup"),
+        ]
+        choices = [c for c in wanted if c]
+        if not choices:
+            raise ScoutError("llm_not_set", kind, 409)
+        if confidential:
+            choices = [c for c in choices if self.store.provider(c["provider_id"])["trusted"]]
+            if not choices:
+                raise ScoutError("not_confidential", kind, 409)
+        found: dict[tuple[str, str], Model] = {}
+        for m in map(self.build_model, choices):
+            found.setdefault((m.provider, m.model), m)
+        return sorted(found.values(), key=lambda m: self.down.get((m.provider, m.model), 0) > now())
+
+    def ready_for(self, profile_id: str = "", confidential: bool = False) -> None:
+        """Refused now rather than after a wait in the queue."""
+        for kind in BASE:
+            self.models(kind, profile_id, confidential)
 
     def build_model(self, choice: dict[str, Any]) -> Model:
         p = self.store.provider(choice["provider_id"])
@@ -133,7 +158,6 @@ class Services:
 
     async def ask(
         self,
-        role: str,
         step: str,
         system: str,
         user: str,
@@ -143,19 +167,38 @@ class Services:
         research_id: str | None = None,
         caller: str = UI,
         profile_id: str = "",
+        confidential: bool = False,
     ) -> Any:
-        model = self.model(role)
+        models = self.models(TYPE_OF[step], profile_id, confidential)
 
-        def record(usage: Usage) -> None:
-            self.store.record_call(
-                research_id=research_id, caller=caller, profile_id=profile_id, kind="llm",
-                service=model.provider, model=model.model, step=step,
-                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                cost_eur=usage.cost_eur, ms=usage.ms, error=usage.error,
-                estimated=int(usage.estimated),
-            )  # fmt: skip
+        def recorder(model: Model) -> Callable[[Usage], None]:
+            def record(usage: Usage) -> None:
+                self.store.record_call(
+                    research_id=research_id, caller=caller, profile_id=profile_id, kind="llm",
+                    service=model.provider, model=model.model, step=step,
+                    input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                    cost_eur=usage.cost_eur, ms=usage.ms, error=usage.error,
+                    estimated=int(usage.estimated),
+                )  # fmt: skip
 
-        return await self.llm.ask(model, system, user, schema, max_tokens, record, guard)
+            return record
+
+        for model, following in zip(models, [*models[1:], None], strict=True):
+            try:
+                return await self.llm.ask(
+                    model, system, user, schema, max_tokens, recorder(model), guard,
+                    2 if following else 4,  # no need to insist when another one is ready
+                )  # fmt: skip
+            except LLMError as e:
+                if following is None or not is_down(e):
+                    raise
+                self.down[(model.provider, model.model)] = now() + BACKUP_S
+                if research_id:
+                    self.store.event_once(
+                        research_id, "backup_used", "warning", type=TYPE_OF[step],
+                        model=model.model, backup=following.model, error=e.code,
+                    )  # fmt: skip
+        raise AssertionError("no model")
 
     async def search(
         self,

@@ -30,6 +30,7 @@ export type RequestForm = {
   languages: string;
   sites: string;
   urls: string;
+  confidential: boolean;
 };
 
 export const emptyRequest = (lang: Language): RequestForm => ({
@@ -47,6 +48,7 @@ export const emptyRequest = (lang: Language): RequestForm => ({
   languages: "",
   sites: "",
   urls: "",
+  confidential: false,
 });
 
 export const filledRequest = (
@@ -68,6 +70,7 @@ export const filledRequest = (
   languages: (p.languages ?? []).join(", "),
   sites: (p.sites ?? []).join("\n"),
   urls: (p.urls ?? []).join("\n"),
+  confidential: p.confidential ?? false,
 });
 
 const lines = (text: string) =>
@@ -90,6 +93,7 @@ export const requestBody = (f: RequestForm) => ({
   languages: lines(f.languages.toLowerCase()),
   sites: domains(f.sites),
   urls: lines(f.urls),
+  confidential: f.confidential,
 });
 
 const PERIODS = ["7", "30", "180", "365", "1095"];
@@ -366,6 +370,18 @@ export function RequestFields({
               </Select>
             </Field>
           </div>
+          <label className="flex items-start gap-3 text-sm pointer-coarse:min-h-11">
+            <Switch
+              checked={f.confidential}
+              onCheckedChange={(confidential) => onChange({ confidential })}
+            />
+            <span className="flex min-w-0 flex-col">
+              <span>{t("new.confidential")}</span>
+              <span className="text-[13px] text-muted-foreground">
+                {t("new.confidential.text")}
+              </span>
+            </span>
+          </label>
           {person && (
             <label className="flex items-center gap-3 text-sm pointer-coarse:min-h-11">
               <Switch checked={f.canAsk} onCheckedChange={(canAsk) => onChange({ canAsk })} />

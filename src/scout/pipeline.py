@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
-from dataclasses import astuple
+from dataclasses import astuple, replace
 from datetime import timedelta
 from itertools import zip_longest
 from typing import Any
@@ -24,6 +24,7 @@ from typing import Any
 from scout import prompts
 from scout.domain import records as rec
 from scout.domain.budget import effective_cap
+from scout.domain.calls import CallType
 from scout.domain.clock import iso, now, today
 from scout.domain.errors import BudgetReached, EngineError, LLMError, ScoutError
 from scout.domain.evidence import (
@@ -50,7 +51,7 @@ from scout.domain.urls import domain_of, in_domains, is_web, page_key, site_of
 from scout.engines.base import Hit, Hits, Query
 from scout.engines.papers import paper_id
 from scout.engines.registry import ENGINES, WEB
-from scout.llm import estimate_tokens
+from scout.llm import Model, estimate_tokens
 from scout.reader import ReadError
 from scout.services import UI, Services
 
@@ -167,7 +168,7 @@ class Pipeline:
         if len(profiles) > 1:
             schema = prompts.route_schema(list(profiles))
             text = prompts.route(self.r["query"], self.r["context"], profiles)
-            chosen = str((await self.ask("fast", "route", text, schema))["profile"])
+            chosen = str((await self.ask("route", text, schema))["profile"])
         if not self.params.get("cap_by_person"):
             self.params["max_cost_eur"] = effective_cap(
                 self.params["max_cost_eur"], profiles[chosen].max_cost_eur
@@ -182,18 +183,17 @@ class Pipeline:
     def verify_cost(self) -> float:
         if not self.p.verify:
             return 0.0
-        return self.s.model("fast").cost_eur(PASSAGES // 3 + 1500, MAX_TOKENS["verify"])
+        return self.cost("checking", PASSAGES + 4500, MAX_TOKENS["verify"])
 
     def report_cost(self, characters: int) -> float:
-        return self.s.model("smart").cost_eur(characters // 3 + 3000, MAX_TOKENS["report"])
+        return self.cost("writing", characters + 9000, MAX_TOKENS["report"])
 
     def short_cost(self) -> float:
         """R-03: a brief report, if the long one does not fit in its limit."""
-        return self.s.model("smart").cost_eur((self.fixed + SMALLEST) // 3 + 3000, SHORT)
+        return self.cost("writing", self.fixed + SMALLEST + 9000, SHORT)
 
     async def _steps(self) -> dict[str, Any]:
-        self.s.model("smart")
-        fast = self.s.model("fast")
+        self.s.ready_for(self.r["profile_id"], bool(self.params.get("confidential")))
         r = self.r
         # R-03. What is always in the report, then a fair part of what may be read: the sources
         # given to the report shrink if the money left asks for it, never the report itself.
@@ -209,7 +209,7 @@ class Pipeline:
         room = self.budget.room()
         aside = full if room is None else max(aside, min(full, room / 2))
         if self.p.records and self.p.records.group:
-            aside += fast.cost_eur(150 * LINE // 3 + 1000, MAX_TOKENS["group"])
+            aside += self.cost("sorting", BATCH * LINE + 3000, MAX_TOKENS["group"])
         self.budget.set_aside(aside)
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "plan": self.plan, "search": self.search, "select": self.select,
@@ -263,9 +263,15 @@ class Pipeline:
         if time.monotonic() - self.started > MAX_RUN_S:
             raise StopCollecting("stopped_too_long")
 
+    def cost(self, kind: CallType, characters: int, tokens_out: int) -> float:
+        """With the model that would serve now."""
+        return self.models(kind)[0].cost_eur(characters // 3, tokens_out)
+
+    def models(self, kind: CallType) -> list[Model]:
+        return self.s.models(kind, self.r["profile_id"], bool(self.params.get("confidential")))
+
     async def ask(
         self,
-        role: str,
         step: str,
         user: str,
         schema: dict[str, Any],
@@ -276,8 +282,8 @@ class Pipeline:
             return self.budget.hold(worst, final)
 
         return await self.s.ask(
-            role, step, prompts.system(self.tag), user, schema, max_tokens or MAX_TOKENS[step], guard,
-            self.id, self.r["caller"], self.r["profile_id"],
+            step, prompts.system(self.tag), user, schema, max_tokens or MAX_TOKENS[step], guard,
+            self.id, self.r["caller"], self.r["profile_id"], bool(self.params.get("confidential")),
         )  # fmt: skip
 
     # ---- plan ----
@@ -298,7 +304,7 @@ class Pipeline:
         may_ask = bool(self.params.get("can_ask")) and not r["answer"]
         seen, count = await self.look(engines)
         plan = await self.ask(
-            "smart", "plan",
+            "plan",
             prompts.plan(r["query"], r["context"], r["answer"], self.p, engines, count, self.lang, may_ask, seen, self.tag),
             prompts.plan_schema(engines),
         )  # fmt: skip
@@ -335,7 +341,7 @@ class Pipeline:
             r = self.r
             try:
                 answer = await self.ask(
-                    "fast", "look",
+                    "look",
                     prompts.look(r["query"], r["context"], r["answer"], self.p, engines, first),
                     prompts.look_schema(engines),
                 )  # fmt: skip
@@ -437,9 +443,19 @@ class Pipeline:
                 q["engine"], query, self.budget, self.id, self.r["caller"], self.r["profile_id"]
             )
 
-        widened = None
+        widened, undated = None, False
         try:
-            hits = await ask(query)
+            dated_site = bool(query.max_age_days) and "site:" in q["text"].lower()
+            try:
+                hits = await ask(query)
+            except EngineError as e:
+                # Nothing in the period, and one engine behind SearXNG that does not answer.
+                if not dated_site or e.code != "engine_busy":
+                    raise
+                hits = []
+            if not hits and dated_site:  # R-44b
+                undated = True
+                hits = await ask(replace(query, max_age_days=None))
             shorter = widen(text)  # R-44
             if not hits and not papers and shorter and (shorter != text or site):
                 widened = shorter
@@ -479,8 +495,9 @@ class Pipeline:
             )
         related = hits.related if isinstance(hits, Hits) else []
         self.store.run(
-            "UPDATE queries SET status = 'done', results = ?, widened = ?, related = ? WHERE id = ?",
-            kept, widened, json.dumps(related, ensure_ascii=False), q["id"],
+            "UPDATE queries SET status = 'done', results = ?, widened = ?, undated = ?, related = ?"
+            " WHERE id = ?",
+            kept, widened, int(undated), json.dumps(related, ensure_ascii=False), q["id"],
         )  # fmt: skip
 
     @staticmethod
@@ -541,7 +558,7 @@ class Pipeline:
             short = ranked
             try:
                 answer = await self.ask(
-                    "fast", "select",
+                    "select",
                     prompts.select(
                         self.asked, self.p, self.r["plan"]["sub_questions"], self.missing(), short,
                         self.pages, self.tag,
@@ -698,7 +715,7 @@ class Pipeline:
     async def analyse(self, batch: list[dict[str, Any]]) -> None:
         try:
             answer = await self.ask(
-                "fast", "read",
+                "read",
                 prompts.read(
                     self.asked, self.r["plan"], self.p, batch, self.missing(), self.lang, self.tag
                 ),
@@ -829,7 +846,7 @@ class Pipeline:
         covered = coverage(self.store, self.id)
         count = narrower(self.queries, self.p)
         answer = await self.ask(
-            "smart", "gaps",
+            "gaps",
             prompts.gaps(
                 self.asked,
                 [f"{i}. {c['question']} ({c['sources']})" for i, c in enumerate(covered, 1)],
@@ -885,6 +902,9 @@ class Pipeline:
                 told = f"nothing; « {q['widened']} » brought {q['results']} results, {q['used']} useful"
             else:
                 told = f"{q['results'] or 0} results, {q['used']} useful"
+                told = (
+                    f"no result in the period; without the period: {told}" if q["undated"] else told
+                )
             out.append(f"{q['engine']}: {q['text']} -> {told}")
         return out
 
@@ -961,13 +981,11 @@ class Pipeline:
         log.info("research %s: report from ~%d tokens", self.id, estimate_tokens(prompt))
         for attempt in range(2):
             try:
-                answer = await self.ask(
-                    "smart", "report", prompt, prompts.REPORT_SCHEMA, final=True
-                )
+                answer = await self.ask("report", prompt, prompts.REPORT_SCHEMA, final=True)
             except BudgetReached:  # the first answer did not fit, a longer one costs too much
                 brief = "\n\nBe brief: the whole answer in less than 1200 words."
                 answer = await self.ask(
-                    "smart", "report", text(SMALLEST) + brief, prompts.REPORT_SCHEMA, True, SHORT
+                    "report", text(SMALLEST) + brief, prompts.REPORT_SCHEMA, True, SHORT
                 )
             report, removed = check_report(answer, known)
             if report["findings"]:
@@ -1021,7 +1039,7 @@ class Pipeline:
         texts = [(text, self.passages(text, numbers, room)) for text, numbers in items]
         try:
             answer = await self.ask(
-                "fast", "verify", prompts.verify(texts, self.lang, self.tag),
+                "verify", prompts.verify(texts, self.lang, self.tag),
                 prompts.VERIFY_SCHEMA, final=True,
             )  # fmt: skip
         except (LLMError, BudgetReached) as e:
@@ -1117,7 +1135,7 @@ class Pipeline:
             batch = rows[start : start + BATCH]
             try:
                 answer = await self.ask(
-                    "fast", "group",
+                    "group",
                     prompts.group(
                         self.asked, spec, [prompts.compact(r["data"])[:LINE] for r in batch],
                         [g["title"] for g in made.values()], self.lang, self.tag,

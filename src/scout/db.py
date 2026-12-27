@@ -148,6 +148,12 @@ MIGRATIONS = [
     -- The pages kept before did not carry their links.
     DELETE FROM pages;
     """,
+    """
+    -- May serve the confidential researches.
+    ALTER TABLE providers ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0;
+    -- Made again without the period, on the same site.
+    ALTER TABLE queries ADD COLUMN undated INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

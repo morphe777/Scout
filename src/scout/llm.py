@@ -125,6 +125,7 @@ class LLM:
         max_tokens: int,
         record: Callable[[Usage], None],
         guard: Callable[[float], AbstractContextManager[None]] = lambda worst: nullcontext(),
+        tries: int = 4,
     ) -> Any:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         error = ""
@@ -142,7 +143,9 @@ class LLM:
                     },
                 ]
             async with model.gate:
-                text, finish = await self._post(model, messages, schema, max_tokens, record, guard)
+                text, finish = await self._post(
+                    model, messages, schema, max_tokens, record, guard, tries
+                )
             try:
                 value = parse_json(text)
             except ValueError as e:
@@ -162,6 +165,7 @@ class LLM:
         max_tokens: int,
         record: Callable[[Usage], None],
         guard: Callable[[float], AbstractContextManager[None]],
+        tries: int,
     ) -> tuple[str, str]:
         strict = True
         limit_key = "max_tokens"
@@ -261,7 +265,7 @@ class LLM:
                 record(Usage(0, 0, 0, ms, error))
             log.warning("model=%s ms=%d %s %s", model.model, ms, code, detail)
             # It may be paid for each time, and a timeout is long: one more try, not three.
-            if attempt == 3 or (billed and attempt >= 1):
+            if attempt >= tries - 1 or (billed and attempt >= min(1, tries - 2)):
                 raise LLMError(code, detail)
             await asyncio.sleep(self.pause * 3**attempt)
         raise LLMError("llm_error")

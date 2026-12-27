@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 LLM = "http://llm.example.test/v1"
+LLM2 = "http://backup.example.test/v1"
 SEARXNG = "http://searxng.example.test"
 PRICES = {"Fast shop": "499,90", "Cheap shop": "479,00", "Third shop": "525,50"}
 
@@ -50,18 +51,24 @@ class World:
         self.finish = "stop"
         self.follow_text = "Yes, in 2 days [1]."
         self.last_llm: dict[str, Any] = {}
+        self.dead_llm: set[str] = set()  # hosts of the providers that do not answer
+        self.served: list[tuple[str, str]] = []  # host and model of each call
 
     # ---- services ----
 
     async def service(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.startswith(LLM):
+        if url.startswith((LLM, LLM2)):
+            if request.url.host in self.dead_llm:
+                raise httpx.ConnectError("refused")
             if url.endswith("/models"):
                 return httpx.Response(200, json={"data": [
                     {"id": "fast-1", "pricing": {"prompt": "0.0000001", "completion": "0.0000004"}, "context_length": 200000},
                     {"id": "smart-1", "pricing": {"prompt": "0.000003", "completion": "0.000015"}, "context_length": 200000},
                 ]})  # fmt: skip
-            return await self.llm(json.loads(request.content))
+            body = json.loads(request.content)
+            self.served.append((request.url.host, body["model"]))
+            return await self.llm(body)
         if url.startswith(SEARXNG):
             self.calls.append(("searxng", request.url.params["q"]))
             if self.search_fails:

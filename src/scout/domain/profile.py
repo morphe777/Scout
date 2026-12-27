@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 from pydantic import Field as F
 
+from scout.domain.calls import CallType, ModelChoice
+
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=6000)]
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,30}$")]
@@ -83,6 +85,8 @@ class Profile(Strict):
     pages: int = F(default=15, ge=1, le=100)
     max_cost_eur: float | None = F(default=None, gt=0)
     records: RecordSpec | None = None
+    # Exceptions: for these types of call, this model instead of the general one.
+    models: dict[CallType, ModelChoice] = {}
 
 
 # Languages of the queries when a request changes the country and says nothing more.

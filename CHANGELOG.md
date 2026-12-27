@@ -2,6 +2,19 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.3.0] - 2026-12-27
+### Added
+- A model for each type of call: reflection, sorting, reading, writing, check. A type without its own keeps the fast or the strong model: nothing changes until you set one.
+- A backup model for each type. It takes over when the provider does not answer, has no credit left or refuses the key; the first model is tried again after 5 minutes. The journal of the research says so.
+- Exceptions in a profile: another model for some types of call, for this profile only.
+- Confidential researches, in the interface, the watches and the MCP server (`confidential`): only the AI providers marked as trusted are used, at every step, backups included. Without one for each type of call, the research is refused. The keywords still go to the search engines.
+- Spending by type of AI call, with the errors and the average time; `tests/bench.py` compares them too.
+- Warning when the report would be checked by the model that wrote it.
+
+### Changed
+- A query on one site that finds nothing in the period asked is made again without the period, before the site is dropped. What is too old is still marked.
+- With a backup, a provider that does not answer is tried fewer times.
+
 ## [0.2.0] - 2026-12-27
 ### Added
 - First look: a few broad queries before the plan, which now starts from the real words of the subject.

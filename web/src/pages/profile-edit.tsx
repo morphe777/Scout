@@ -17,6 +17,7 @@ import { Confirm } from "@/components/confirm";
 import { ErrorText } from "@/components/error-text";
 import { FieldLabel, Help } from "@/components/help";
 import { Card, Field, Loading, Notice, PageHeader } from "@/components/layout-parts";
+import { TypeList, useProviders } from "@/components/models";
 import { codeText } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,6 +52,7 @@ const EMPTY: Profile = {
   pages: 15,
   max_cost_eur: null,
   records: null,
+  models: {},
 };
 // Rows are moved and deleted: each keeps its own identity on screen.
 type Row = FieldSpec & { uid: number };
@@ -299,6 +301,7 @@ function Editor({ initial, row }: { initial: Profile; row?: ProfileRow }) {
     queryKey: ["connectors"],
     queryFn: () => api<Connector[]>("/connectors"),
   });
+  const providers = useProviders();
   const [p, setP] = useState(initial);
   const [spec, setSpec] = useState<RecordSpec | null>(initial.records);
   const [rows, setRows] = useState<Row[]>((initial.records?.fields ?? []).map(withUid));
@@ -563,6 +566,19 @@ function Editor({ initial, row }: { initial: Profile; row?: ProfileRow }) {
             offLabel={t("profile.cap.general")}
           />
         </div>
+      </Card>
+      <Card title={t("profile.models")} text={t("profile.models.text")}>
+        <TypeList
+          exception
+          values={Object.fromEntries(
+            Object.entries(p.models).map(([k, model]) => [k, { model, backup: null }]),
+          )}
+          providers={providers.data ?? []}
+          onSave={async (type, { model }) => {
+            const { [type]: _, ...others } = p.models;
+            set({ models: model ? { ...others, [type]: model } : others });
+          }}
+        />
       </Card>
       <Card
         title={t("records.title")}

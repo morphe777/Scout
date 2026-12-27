@@ -1,22 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { api, type ModelChoice, type Provider, type ProviderModel, type Settings } from "@/api";
+import { api, type ModelChoice, type Provider, type Settings } from "@/api";
 import { CapField } from "@/components/cap";
 import { Confirm } from "@/components/confirm";
 import { ErrorText } from "@/components/error-text";
 import { FieldLabel, Help } from "@/components/help";
 import { Badge, Card, Empty, Field, Loading, Notice, PageHeader } from "@/components/layout-parts";
+import {
+  ModelInputs,
+  ModelTest,
+  NUMBER,
+  TypeList,
+  useModelDraft,
+  useProviders,
+} from "@/components/models";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { decimal, euros, field, num } from "@/format";
+import { decimal, field } from "@/format";
 import { type Key, type Language, useI18n } from "@/i18n";
 import { useInfo } from "./layout";
-
-const NUMBER = "\\s*[0-9]+([.,][0-9]+)?\\s*";
 
 function Saved({ on }: { on: boolean }) {
   const { t } = useI18n();
@@ -148,6 +154,7 @@ function ProviderDialog({
   const [url, setUrl] = useState(provider?.base_url ?? "");
   const [key, setKey] = useState("");
   const [free, setFree] = useState(provider?.free ?? false);
+  const [trusted, setTrusted] = useState(provider?.trusted ?? false);
   const [parallel, setParallel] = useState(String(provider?.max_parallel ?? 4));
   const [timeout, setTimeout_] = useState(String(provider?.timeout_s ?? 600));
   const save = useMutation({
@@ -159,6 +166,7 @@ function ProviderDialog({
           base_url: url.trim().replace(/\/+$/, ""),
           api_key: key || null,
           free,
+          trusted,
           max_parallel: Number(parallel),
           timeout_s: Number(timeout),
         },
@@ -238,6 +246,15 @@ function ProviderDialog({
             <Switch checked={free} onCheckedChange={setFree} />
             {t("provider.free")}
           </label>
+          <label className="flex items-start gap-3 text-sm pointer-coarse:min-h-11">
+            <Switch checked={trusted} onCheckedChange={setTrusted} />
+            <span className="flex min-w-0 flex-col">
+              <span>{t("provider.trusted")}</span>
+              <span className="text-[13px] text-muted-foreground">
+                {t("provider.trusted.text")}
+              </span>
+            </span>
+          </label>
           <div className="grid gap-5 sm:grid-cols-2">
             <Field
               label={
@@ -314,46 +331,15 @@ function ModelForm({
   choice: ModelChoice | null;
   providers: Provider[];
 }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const save = useSave();
-  const [provider, setProvider] = useState(String(choice?.provider_id ?? providers[0]?.id ?? ""));
-  const [model, setModel] = useState(choice?.model ?? "");
-  const [input, setInput] = useState(field(lang, choice?.input_usd ?? null));
-  const [output, setOutput] = useState(field(lang, choice?.output_usd ?? null));
-  const free = providers.find((p) => String(p.id) === provider)?.free ?? false;
-  const models = useQuery({
-    queryKey: ["models", provider],
-    queryFn: () => api<ProviderModel[]>(`/providers/${provider}/models`),
-    enabled: provider !== "",
-    staleTime: 10 * 60_000,
-    retry: false,
-  });
-  const body: ModelChoice = {
-    provider_id: Number(provider),
-    model: model.trim(),
-    input_usd: free ? null : decimal(input),
-    output_usd: free ? null : decimal(output),
-  };
-  const test = useMutation({
-    mutationFn: () =>
-      api<{ ms: number; cost_eur: number }>("/models/test", { method: "POST", body }),
-  });
-  const pick = (id: string) => {
-    setModel(id);
-    save.reset();
-    test.reset();
-    // The price of another model must never stay: unknown = empty, to fill in.
-    const found = models.data?.find((m) => m.id === id);
-    setInput(field(lang, found?.input_usd ?? null));
-    setOutput(field(lang, found?.output_usd ?? null));
-  };
-  const id = (x: string) => `${kind}-${x}`;
+  const draft = useModelDraft(choice, providers, save.reset);
   return (
     <form
       className="flex flex-col gap-4 rounded-lg border p-4"
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        save.mutate({ [`${kind}_model`]: body });
+        save.mutate({ [`${kind}_model`]: draft.body });
       }}
     >
       <div className="flex flex-col gap-1">
@@ -363,104 +349,14 @@ function ModelForm({
         </h3>
         <p className="text-sm text-muted-foreground">{t(`model.${kind}.text`)}</p>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label={<FieldLabel htmlFor={id("provider")} text={t("model.provider")} />}>
-          <Select
-            id={id("provider")}
-            value={provider}
-            onChange={(e) => {
-              setProvider(e.target.value);
-              pick("");
-            }}
-          >
-            {providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label={<FieldLabel htmlFor={id("model")} text={t("model.model")} />}
-          help={
-            models.error
-              ? t("model.noList")
-              : models.data
-                ? t("model.count", { n: num(lang, models.data.length) })
-                : undefined
-          }
-        >
-          <Input
-            id={id("model")}
-            list={id("list")}
-            required
-            autoComplete="off"
-            value={model}
-            onChange={(e) => pick(e.target.value)}
-          />
-          <datalist id={id("list")}>
-            {models.data?.map((m) => (
-              <option key={m.id} value={m.id} />
-            ))}
-          </datalist>
-        </Field>
-        {!free &&
-          (
-            [
-              ["input", input, setInput],
-              ["output", output, setOutput],
-            ] as const
-          ).map(([k, value, set]) => (
-            <Field
-              key={k}
-              label={
-                <FieldLabel
-                  htmlFor={id(k)}
-                  text={t(`model.${k}`)}
-                  help={<Help title={`model.${k}`} lines={["model.price.help"]} />}
-                />
-              }
-            >
-              <div className="relative">
-                <Input
-                  id={id(k)}
-                  inputMode="decimal"
-                  required
-                  pattern={NUMBER}
-                  className="pr-8"
-                  value={value}
-                  onChange={(e) => set(e.target.value)}
-                />
-                <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground">
-                  $
-                </span>
-              </div>
-            </Field>
-          ))}
-      </div>
-      <ErrorText error={save.error ?? test.error} />
+      <ModelInputs name={kind} draft={draft} />
+      <ErrorText error={save.error ?? draft.test.error} />
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={save.isPending}>
           {t("common.save")}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!body.model || !provider || test.isPending}
-          onClick={() => test.mutate()}
-        >
-          {t(test.isPending ? "engines.testing" : "engines.test")}
-        </Button>
-        {test.data ? (
-          <span aria-live="polite" className="text-sm text-muted-foreground">
-            {t("model.testOk", {
-              s: num(lang, test.data.ms / 1000, 1),
-              cost: euros(lang, test.data.cost_eur),
-            })}
-          </span>
-        ) : (
-          <Saved on={save.isSuccess} />
-        )}
+        <ModelTest draft={draft} />
+        {!draft.test.data && <Saved on={save.isSuccess} />}
       </div>
     </form>
   );
@@ -469,10 +365,8 @@ function ModelForm({
 function ModelsCard({ settings }: { settings: Settings }) {
   const { t } = useI18n();
   const qc = useQueryClient();
-  const providers = useQuery({
-    queryKey: ["providers"],
-    queryFn: () => api<Provider[]>("/providers"),
-  });
+  const providers = useProviders();
+  const save = useSave();
   const [edited, setEdited] = useState<Provider | "new" | null>(null);
   const [doomed, setDoomed] = useState<Provider | null>(null);
   const remove = useMutation({
@@ -504,6 +398,7 @@ function ModelsCard({ settings }: { settings: Settings }) {
                   <span className="flex flex-wrap items-center gap-2 font-medium">
                     {p.name}
                     {p.free && <Badge>{t("provider.subscription")}</Badge>}
+                    {p.trusted && <Badge>{t("provider.trusted.badge")}</Badge>}
                     {!p.has_key && <Badge tone="warning">{t("provider.noKey")}</Badge>}
                   </span>
                   <span className="truncate text-[13px] text-muted-foreground">{p.base_url}</span>
@@ -523,6 +418,16 @@ function ModelsCard({ settings }: { settings: Settings }) {
             <ModelForm kind="fast" choice={settings.fast_model} providers={rows} />
             <ModelForm kind="smart" choice={settings.smart_model} providers={rows} />
           </div>
+          <div className="flex flex-col gap-1">
+            <h3 className="font-medium">{t("types.title")}</h3>
+            <p className="text-sm text-muted-foreground">{t("types.text")}</p>
+          </div>
+          {settings.same_checker && <Notice tone="warning">{t("types.sameChecker")}</Notice>}
+          <TypeList
+            values={settings.call_models}
+            providers={rows}
+            onSave={(type, v) => save.mutateAsync({ call_models: { [type]: v } })}
+          />
         </>
       )}
       {edited && (

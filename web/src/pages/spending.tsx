@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
-import { api, type ProfileRow, type Spending, type SpendingLine } from "@/api";
+import { api, type CallType, type ProfileRow, type Spending, type SpendingLine } from "@/api";
 import { CapField } from "@/components/cap";
 import { ErrorText } from "@/components/error-text";
 import { Bar, Card, Loading, PageHeader } from "@/components/layout-parts";
@@ -70,10 +70,13 @@ function Days({ data }: { data: Spending }) {
 function Lines({
   title,
   rows,
+  timed = false,
   name,
 }: {
   title: Key;
   rows: SpendingLine[];
+  // With the average time of a call.
+  timed?: boolean;
   name: (n: string) => string;
 }) {
   const { t, lang } = useI18n();
@@ -116,6 +119,18 @@ function Lines({
             value: (r) => r.tokens,
             render: (r) => num(lang, r.tokens),
           },
+          ...(timed
+            ? [
+                {
+                  key: "ms",
+                  label: t("spending.time"),
+                  align: "right" as const,
+                  className: "whitespace-nowrap max-sm:hidden",
+                  value: (r: SpendingLine) => r.avg_ms ?? 0,
+                  render: (r: SpendingLine) => `${num(lang, (r.avg_ms ?? 0) / 1000, 1)} s`,
+                },
+              ]
+            : []),
           {
             key: "eur",
             label: t("list.cost"),
@@ -337,6 +352,12 @@ export function SpendingPage() {
             <Days data={d} />
           </Card>
           <Projects data={d} current={month === now} />
+          <Lines
+            title="spending.byType"
+            rows={d.by_type}
+            timed
+            name={(n) => t(`type_of_call.${n as CallType}`)}
+          />
           <Lines title="spending.byProfile" rows={d.by_profile} name={profileName} />
           <Lines
             title="spending.byCaller"

@@ -146,8 +146,8 @@ class Runner:
         watch_id: int | None = None,
         **scope: Any,
     ) -> str:
-        """scope: max_age_days, country, sites, urls, previous. Answers at once: everything that
-        calls a model, the choice of the profile included, is done in the queue."""
+        """scope: max_age_days, country, sites, urls, confidential, previous. Answers at once:
+        everything that calls a model, the choice of the profile included, is done in the queue."""
         count = "SELECT count(*) FROM researches WHERE status = 'queued'"
         if self.store.value(count) >= MAX_QUEUE or (
             caller != UI and self.store.value(f"{count} AND caller = ?", caller) >= MAX_PER_TOKEN
@@ -155,8 +155,7 @@ class Runner:
             raise ScoutError("queue_full", status=429)
         if not project and caller != UI:
             project = self.store.value("SELECT project FROM tokens WHERE name = ?", caller) or ""
-        for role in ("smart", "fast"):  # refused now rather than after a wait in the queue
-            self.s.model(role)
+        self.s.ready_for(profile or "", bool(scope.get("confidential")))
         enabled = self.store.profiles(enabled_only=True)
         if profile is not None:
             found = self.store.profile(profile)
@@ -424,13 +423,13 @@ class Runner:
         tag = prompts.new_tag()
         try:
             answer = await self.s.ask(
-                "smart", "follow", prompts.system(tag),
+                "follow", prompts.system(tag),
                 prompts.follow_up(
                     question, r["query"], text, data_lines(self.store, r, TABLE),
                     sources_digest(self.store, r["id"], DIGEST)[0], r["params"]["language"], tag,
                 ),
                 prompts.FOLLOW_SCHEMA, MAX_TOKENS["follow"], budget.hold, r["id"], caller,
-                r["profile_id"],
+                r["profile_id"], bool(r["params"].get("confidential")),
             )  # fmt: skip
             numbers = self.store.all(
                 "SELECT number FROM sources WHERE research_id = ? AND number IS NOT NULL", r["id"]

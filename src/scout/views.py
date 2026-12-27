@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from scout.domain.calls import TYPE_OF
 from scout.domain.clock import iso
 from scout.domain.profile import Profile
 from scout.domain.research import volume
@@ -111,6 +112,7 @@ def summary(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "status": r["status"],
         "stage": r["stage"],
         "depth": r["params"]["depth"],
+        "confidential": bool(r["params"].get("confidential")),
         "created_at": iso(r["created_at"]),
         "finished_at": iso(r["finished_at"]),
         "active_s": round(r["active_s"]),
@@ -156,7 +158,7 @@ def detail(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "report": r["report"],
         "warnings": r["warnings"],
         "queries": store.all(
-            "SELECT id, iteration, engine, text, angle, status, results, error, widened FROM queries"
+            "SELECT id, iteration, engine, text, angle, status, results, error, widened, undated FROM queries"
             " WHERE research_id = ? ORDER BY id",
             r["id"],
         ),
@@ -168,11 +170,15 @@ def detail(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         ],
         "events": [{**e, "at": iso(e["at"]), "data": json.loads(e["data"])} for e in events],
         "follow_ups": [{**q, "at": iso(q["at"]), "enough": bool(q["enough"])} for q in questions],
-        "costs": store.all(
-            """SELECT kind, service, model, step, count(*) AS calls, sum(input_tokens) AS input_tokens,
-               sum(output_tokens) AS output_tokens, sum(cost_eur) AS eur,
-               sum(error IS NOT NULL) AS errors FROM calls WHERE research_id = ?
-               GROUP BY kind, service, model, step ORDER BY eur DESC, calls DESC""",
-            r["id"],
-        ),
+        "costs": [
+            {**c, "type": TYPE_OF.get(c["step"])}
+            for c in store.all(
+                """SELECT kind, service, model, step, count(*) AS calls,
+                   sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
+                   sum(cost_eur) AS eur, sum(ms) AS ms, sum(error IS NOT NULL) AS errors
+                   FROM calls WHERE research_id = ?
+                   GROUP BY kind, service, model, step ORDER BY eur DESC, calls DESC""",
+                r["id"],
+            )
+        ],
     }
