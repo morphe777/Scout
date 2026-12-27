@@ -37,7 +37,7 @@ TYPE_OF: dict[str, CallType] = {
     "follow": "writing",
     "verify": "checking",
 }
-DOWN = {"llm_unreachable", "llm_timeout", "llm_busy", "llm_error"}
+DOWN = {"llm_unreachable", "llm_certificate", "llm_timeout", "llm_busy", "llm_error"}
 
 Price = Annotated[float | None, Field(ge=0, le=1000)]
 

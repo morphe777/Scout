@@ -167,10 +167,15 @@ def build_mcp(api: Any) -> Any:
         }
 
     @mcp.tool(annotations=READS)
-    async def get_report(research_id: str, format: Literal["markdown", "json"] = "markdown") -> Any:
-        """Report of a finished research.
+    async def get_report(
+        research_id: str, format: Literal["brief", "markdown", "json"] = "brief"
+    ) -> Any:
+        """Report of a finished research. Start with brief: it is much shorter.
 
-        markdown: answer, key findings, details, data table, gaps, numbered sources.
+        brief: answer, key findings, groups of the data, gaps, limits and the sources cited. It is
+        enough to answer most requests; get_records brings the data, a part at a time.
+        markdown: the whole report, with the details, the data table (60 rows at most), the method
+        and every source.
         json: the same with the first 50 records typed, to compute or store: `data` holds the
         fields of the profile, `source` the number of the source,
         `other_sources` those that hold the same item. The others: get_records.
@@ -183,7 +188,7 @@ def build_mcp(api: Any) -> Any:
         with the reason; never repeat an unsupported one as a fact. `only_vendors`: said only by
         those who sell it. `copy_of`: a source that carries the same text as another one.
         `method`: the figures of the research and the independent sources of each sub-question.
-        Both end with the limits of the research: tell them with the results.
+        All end with the limits of the research: tell them with the results.
         """
         r = await call("GET", f"/researches/{research_id}/report", params={"format": format})
         return r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)

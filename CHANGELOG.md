@@ -2,6 +2,22 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.4.1] - 2026-12-27
+### Added
+- Brief report for agents: answer, key findings, groups, gaps, limits and the sources cited, without the data table.
+- A certificate that Scout does not know is named, for AI providers and search engines, with what to do (`ca.crt`). It used to be « does not answer ». A backup model still takes over.
+- Warning when only a part of the key findings could be compared with their sources.
+
+### Changed
+- MCP server: `get_report` gives the brief report by default. The whole one: `format="markdown"`. The REST API keeps the whole one by default.
+
+### Fixed
+- A model that refuses to answer was taken for a wrong answer, and asked the same again. It is now said, and the other pages of the same call are read without the one refused.
+- Small differences in an answer (a number in quotes, a capital, an explanation left out) no longer make a whole step fail. In reading, grouping and check, one item that does not fit no longer loses the others.
+- A model asked to correct its answer now sees it. An answer cut twice by its limit gets a last, longer try.
+- The warnings about reading, grouping and check say why they failed.
+- « {done} » was shown as is in the warning about a partial grouping.
+
 ## [0.4.0] - 2026-12-27
 ### Added
 - Each call keeps its dollars, the rate of that moment and its euros. They never change afterwards, whatever the rate becomes.

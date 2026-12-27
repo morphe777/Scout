@@ -82,7 +82,7 @@ export function codeText(
 }
 
 export function warningText(t: T, w: Warning): string {
-  return codeText(t, "warning", w.code, {
+  const text = codeText(t, "warning", w.code, {
     engine: w.engine ? codeText(t, "engine", w.engine) : "",
     engines: (w.engines ?? []).map((e) => codeText(t, "engine", e)).join(", "),
     error: w.error ? codeText(t, "error", w.error) : "",
@@ -90,8 +90,10 @@ export function warningText(t: T, w: Warning): string {
     model: w.model ?? "",
     backup: w.backup ?? "",
     count: String(w.count ?? ""),
+    done: String(w.done ?? ""),
     failed: String(w.failed ?? ""),
     total: String(w.total ?? ""),
     iteration: String(w.iteration ?? ""),
   });
+  return w.error ? text : text.replace(/\s*:\s*$/, "."); // older ones have no reason
 }

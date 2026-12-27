@@ -109,6 +109,7 @@ export type Warning = {
   model?: string;
   backup?: string;
   count?: number;
+  done?: number;
   failed?: number;
   total?: number;
   iteration?: number;

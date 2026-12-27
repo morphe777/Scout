@@ -532,17 +532,23 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @api.get("/researches/{research_id}/report", response_model=None)
     async def report(
-        research_id: str, format: Literal["markdown", "json"] = "markdown"
+        research_id: str, format: Literal["markdown", "brief", "json"] = "markdown"
     ) -> dict[str, Any] | Response:
         r = store.research(research_id)
         if r["status"] not in DONE:
             raise ScoutError("not_finished", r["status"], 409)
         sources = views.sources(store, research_id)
         data = views.records(store, r)
-        if format == "markdown":
+        if format != "json":
             spec = Profile.model_validate(r["profile"]).records
             text = export.markdown(
-                r, sources, data["rows"], data["groups"], spec, views.method(store, r)
+                r,
+                sources,
+                data["rows"],
+                data["groups"],
+                spec,
+                views.method(store, r),
+                format == "brief",
             )
             name = f"scout-{slug(r['plan']['title'])}.md"
             return PlainTextResponse(

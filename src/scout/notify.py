@@ -12,6 +12,7 @@ import httpx
 
 from scout.domain.clock import today
 from scout.domain.errors import ScoutError
+from scout.net import bad_certificate
 from scout.store import Store
 
 log = logging.getLogger("scout.notify")
@@ -65,7 +66,7 @@ class Notifier:
             if not response.is_success:  # a redirection delivers nothing
                 self.error = f"HTTP {response.status_code}"
         except httpx.HTTPError as e:
-            self.error = type(e).__name__
+            self.error = "certificate refused" if bad_certificate(e) else type(e).__name__
         if self.error:  # never the address: it may hold a secret
             log.warning("alert %s not delivered: %s", body["event"], self.error)
 

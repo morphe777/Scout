@@ -5,12 +5,16 @@ R-20  Every answer follows a strict schema and is checked. An answer that does n
 R-21  Every call leaves a line: model, duration, tokens, real cost. When the provider gives no
       usage, or when the answer never came, the cost is estimated on the high side and marked.
       Only a call that never reached the provider, or that it turned away, costs nothing.
-R-22  An answer cut by its limit is asked again with twice the room.
+R-22  An answer cut by its limit is asked again with twice the room, twice at most.
+R-23  A model that refuses to answer is not a wrong answer: said as such, not asked again.
+R-24  Harmless differences are put right without a new call. When a part of a list is enough, an
+      item that still does not fit after the second try is left out, never the whole answer.
 """
 
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
@@ -21,10 +25,13 @@ import httpx
 from jsonschema import Draft202012Validator
 
 from scout.domain.errors import LLMError
+from scout.net import bad_certificate
 
 log = logging.getLogger("scout.llm")
 
 CUT = "cut before the end"
+SHOWN = 30_000  # characters of a wrong answer sent back to be corrected
+EXPLAINS = {"reason", "trust_reason"}  # texts that may be left out: empty says the same
 FATAL = {"login_required", "limit_reached", "model_not_allowed", "not_ready"}
 
 
@@ -102,6 +109,48 @@ def problem(value: Any, schema: dict[str, Any]) -> str | None:
     return None if error is None else f"{error.json_path}: {error.message}"[:300]
 
 
+def tidy(value: Any, schema: dict[str, Any]) -> Any:
+    """R-24: the same answer in the shape asked. Nothing is guessed: what is missing stays so."""
+    kinds = schema.get("type")
+    kinds = kinds if isinstance(kinds, list) else [kinds]
+    if "object" in kinds:
+        known: dict[str, Any] = schema.get("properties", {})
+        if isinstance(value, list) and len(known) == 1:
+            value = {next(iter(known)): value}
+        if not isinstance(value, dict):
+            return value
+        out = {k: tidy(v, known[k]) for k, v in value.items() if k in known}
+        for key, inner in known.items():
+            if key in EXPLAINS and out.get(key) is None:
+                out[key] = ""
+            elif key not in out and "null" in (inner.get("type") or []):
+                out[key] = None
+        return out
+    if "array" in kinds and isinstance(value, list):
+        return [tidy(v, schema["items"]) for v in value]
+    if isinstance(value, str):
+        if "enum" in schema:
+            low = value.strip().lower()
+            return next((e for e in schema["enum"] if str(e).lower() == low), value)
+        if "string" not in kinds and re.fullmatch(r"-?\d{1,15}", value.strip()):
+            return int(value) if {"integer", "number"} & {*kinds} else value
+    return value
+
+
+def fitting(value: Any, schema: dict[str, Any]) -> Any:
+    """R-24: without the items that do not fit. A list that would lose all of them is kept as it
+    is, so that the answer is refused: nothing is not a result."""
+    if isinstance(value, dict) and schema.get("type") == "object":
+        known = schema["properties"]
+        return {k: fitting(v, known[k]) if k in known else v for k, v in value.items()}
+    if isinstance(value, list) and schema.get("type") == "array":
+        kept = [
+            v for x in value if problem(v := fitting(x, schema["items"]), schema["items"]) is None
+        ]
+        return kept or value
+    return value
+
+
 def estimate_tokens(text: str) -> int:
     """High on purpose (accents, JSON): used to hold money, never to bill."""
     return len(text) // 3 + 50
@@ -126,16 +175,22 @@ class LLM:
         record: Callable[[Usage], None],
         guard: Callable[[float], AbstractContextManager[None]] = lambda worst: nullcontext(),
         tries: int = 4,
+        partial: bool = False,  # R-24: a part of the items is enough
     ) -> Any:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         error = ""
-        finish = ""
-        for attempt in range(2):
+        text = finish = ""
+        value: Any = None
+        for attempt in range(3):
+            if attempt == 2 and finish != "length":
+                break
             if attempt and finish == "length":
                 max_tokens = min(max_tokens * 2, 32000)  # R-22
             elif attempt:
+                shown = [{"role": "assistant", "content": text}] if 0 < len(text) < SHOWN else []
                 messages = [
                     *messages[:2],
+                    *shown,
                     {
                         "role": "user",
                         "content": f"Your previous answer was refused ({error}). "
@@ -146,15 +201,21 @@ class LLM:
                 text, finish = await self._post(
                     model, messages, schema, max_tokens, record, guard, tries
                 )
+            value = None
             try:
-                value = parse_json(text)
+                value = tidy(parse_json(text), schema)
             except ValueError as e:
                 error = CUT if finish == "length" else str(e)
                 continue
             wrong = problem(value, schema)
             if wrong is None:
                 return value
-            error = wrong
+            error = CUT if finish == "length" else wrong
+        if partial and value is not None and finish != "length":
+            value = fitting(value, schema)
+            if problem(value, schema) is None:
+                log.warning("model=%s items left out of an answer", model.model)
+                return value
         raise LLMError("llm_bad_answer", error)
 
     async def _post(
@@ -209,6 +270,8 @@ class LLM:
                 raise
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
                 billed, detail = False, type(e).__name__
+                if bad_certificate(e):
+                    code, detail, tries = "llm_certificate", "", 1
             except httpx.TimeoutException:
                 code, detail = "llm_timeout", f"{model.timeout_s} s"
             except httpx.HTTPError as e:
@@ -258,7 +321,7 @@ class LLM:
                 code = "llm_busy" if status == 429 else "llm_error"
                 billed = status in (502, 504, 520, 522, 524)  # cut by a gateway on the way back
             ms = int((time.monotonic() - started) * 1000)
-            error = f"{code} {detail}"[:200]
+            error = f"{code} {detail}".strip()[:200]
             if billed:
                 record(Usage(size, max_tokens, worst, ms, error, True))
             else:
@@ -279,7 +342,10 @@ class LLM:
         size: int,
     ) -> tuple[str, str]:
         choice = data["choices"][0]
-        text = str((choice.get("message") or {}).get("content") or "")
+        message = choice.get("message") or {}
+        text = str(message.get("content") or "")
+        finish = str(choice.get("finish_reason") or "")
+        declined = not text.strip() and (message.get("refusal") or finish == "content_filter")
         usage = data.get("usage") or {}
         tokens_in = int(usage.get("prompt_tokens") or 0)
         tokens_out = int(usage.get("completion_tokens") or 0)
@@ -296,11 +362,14 @@ class LLM:
         elif reported is not None and cost > 0:
             # « 0 » for a model that has a price: no cap could be kept with it.
             estimated = True
-        record(Usage(tokens_in, tokens_out, cost, ms, None, estimated))
+        error = "llm_declined" if declined else None
+        record(Usage(tokens_in, tokens_out, cost, ms, error, estimated))
         log.info(
             "model=%s ms=%d in=%d out=%d usd=%.5f", model.model, ms, tokens_in, tokens_out, cost
         )
-        return text, str(choice.get("finish_reason") or "")
+        if declined:  # R-23
+            raise LLMError("llm_declined", str(message.get("refusal") or finish)[:200])
+        return text, finish
 
     async def models(self, base_url: str, api_key: str) -> list[dict[str, Any]]:
         """Models offered by a provider, with their price in USD per million tokens if given."""
@@ -311,6 +380,8 @@ class LLM:
                 timeout=20,
             )
         except httpx.HTTPError as e:
+            if bad_certificate(e):
+                raise LLMError("llm_certificate") from None
             raise LLMError("llm_unreachable", type(e).__name__) from None
         if response.status_code >= 400:
             code = "llm_refused" if response.status_code in (401, 403) else "llm_error"

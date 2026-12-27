@@ -69,6 +69,8 @@ MAX_RUN_S = 5400
 INCOMPLETE = ("budget", "stopped", "pages_not_analysed", "queries_failed", "pass_failed")
 MAX_TOKENS = {"route": 1000, "look": 1500, "plan": 5000, "select": 2500, "read": 8000,
               "gaps": 5000, "group": 6000, "report": 14000, "verify": 3000, "follow": 5000}  # fmt: skip
+# One page may be the cause, or the answer too long: the pages are asked again by halves.
+SPLIT = {"llm_bad_answer", "llm_declined", "llm_rejected", "llm_refused"}
 PER_CALL = 5  # contents read in one call
 PER_SOURCE = 1000  # characters of one source in the report, on average
 FACTS = 3
@@ -86,6 +88,11 @@ def split_site(text: str) -> tuple[str, str]:
     if len(sites) != 1 or not re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", sites[0]):
         return text, ""
     return " ".join(text.replace(f"site:{sites[0]}", " ").split()), sites[0]
+
+
+def why(e: ScoutError) -> dict[str, str]:
+    """R-25: a warning tells what went wrong, not only that something did."""
+    return {"error": e.code, "detail": e.detail[:200]} if e.detail else {"error": e.code}
 
 
 class StopCollecting(Exception):
@@ -724,15 +731,15 @@ class Pipeline:
         except LLMError as e:
             if e.fatal:
                 raise
-            if len(batch) > 1 and e.code in ("llm_bad_answer", "llm_rejected", "llm_refused"):
-                half = len(batch) // 2  # one page may be the cause, or the answer too long
+            if len(batch) > 1 and e.code in SPLIT:
+                half = len(batch) // 2
                 await self.analyse(batch[:half])
                 await self.analyse(batch[half:])
                 return
             self.last_error = e
             for source in batch:
                 self.fail_source(source["id"], "analysis")
-            self.store.warn(self.id, "analysis_failed", error=e.code)
+            self.store.warn(self.id, "analysis_failed", **why(e))
             return
         found = {a["page"]: a for a in answer["pages"]}
         for number, source in enumerate(batch, 1):
@@ -1043,12 +1050,16 @@ class Pipeline:
                 prompts.VERIFY_SCHEMA, final=True,
             )  # fmt: skip
         except (LLMError, BudgetReached) as e:
-            self.store.warn(self.id, "verify_failed", error=e.code)
+            self.store.warn(self.id, "verify_failed", **why(e))
             return
         checks = {c["statement"]: c for c in answer["checks"]}
         if not cited:  # an answer without a number has nothing to be compared with
             checks.pop(1, None)
         report = self.judged(report, checks)
+        done = sum(f["check"] is not None for f in report["findings"])
+        if done < len(report["findings"]):
+            total = len(report["findings"])
+            self.store.warn(self.id, "verify_partial", done=done, total=total)
         self.store.update(self.id, report=report)
         doubtful = sum(f["check"] == "unsupported" for f in report["findings"])
         if doubtful:
@@ -1147,7 +1158,7 @@ class Pipeline:
                     raise
                 if done:
                     break
-                self.store.warn(self.id, "group_failed")
+                self.store.warn(self.id, "group_failed", **why(e))
                 return data_lines(self.store, self.store.research(self.id), TABLE)
             taken: set[int] = set()
             for g in answer["groups"]:

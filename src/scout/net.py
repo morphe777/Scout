@@ -17,6 +17,11 @@ AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) 
 API_AGENT = "scout-research/1.0"
 
 
+def bad_certificate(e: Exception) -> bool:
+    """R-26: signed by an authority that is not known here. Trying again changes nothing."""
+    return "CERTIFICATE_VERIFY_FAILED" in str(e)
+
+
 def ssl_context(ca_file: Path) -> ssl.SSLContext:
     context = ssl.create_default_context()
     if ca_file.is_file():

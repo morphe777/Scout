@@ -23,7 +23,7 @@ WORDS = {
         "engine_failed": "{engine} n'a pas répondu à une requête ({error})",
         "pass_failed": "Aucun moteur n'a répondu au passage {iteration}",
         "analysis_failed": "Des pages n'ont pas pu être analysées ({error})",
-        "group_failed": "Le regroupement des données a échoué",
+        "group_failed": "Le regroupement des données a échoué ({error})",
         "group_partial": "Seule une partie des données a été regroupée",
         "findings_removed": "{count} affirmation(s) sans source retirée(s)",
         "budget_research": "Plafond de la recherche atteint",
@@ -36,7 +36,10 @@ WORDS = {
         "stopped_by_user": "Recherche conclue avant la fin, à la demande",
         "stopped_too_long": "Durée maximale atteinte",
         "sources_left_out": "{count} source(s) lue(s) mais laissée(s) hors du rapport, faute de place",
-        "verify_failed": "Le rapport n'a pas pu être comparé à ses sources",
+        "verify_failed": "Le rapport n'a pas pu être comparé à ses sources ({error})",
+        "verify_partial": "{done} point(s) clé(s) sur {total} comparé(s) à leurs sources",
+        "brief": "Version courte. Rapport complet : get_report avec format=\"markdown\"",
+        "table": "{count} ligne(s) de données : outil get_records",
         "findings_doubtful": "{count} point(s) clé(s) non confirmé(s) par les sources citées",
         "answer_doubtful": "La réponse n'est pas confirmée par les sources citées",
         "partly": "confirmé en partie", "unsupported": "non confirmé par ses sources",
@@ -59,7 +62,7 @@ WORDS = {
         "engine_failed": "{engine} did not answer a query ({error})",
         "pass_failed": "No engine answered during pass {iteration}",
         "analysis_failed": "Some pages could not be analysed ({error})",
-        "group_failed": "Grouping the data failed",
+        "group_failed": "Grouping the data failed ({error})",
         "group_partial": "Only part of the data was grouped",
         "findings_removed": "{count} statement(s) without source removed",
         "budget_research": "Cap of the research reached",
@@ -72,7 +75,10 @@ WORDS = {
         "stopped_by_user": "Research concluded early, on request",
         "stopped_too_long": "Maximum duration reached",
         "sources_left_out": "{count} source(s) read but left out of the report, for lack of room",
-        "verify_failed": "The report could not be compared with its sources",
+        "verify_failed": "The report could not be compared with its sources ({error})",
+        "verify_partial": "{done} key finding(s) out of {total} compared with their sources",
+        "brief": "Short version. Full report: get_report with format=\"markdown\"",
+        "table": "{count} row(s) of data: tool get_records",
         "findings_doubtful": "{count} key finding(s) not confirmed by the sources cited",
         "answer_doubtful": "The answer is not confirmed by the sources cited",
         "partly": "confirmed in part", "unsupported": "not confirmed by its sources",
@@ -96,7 +102,7 @@ def limits(research: dict[str, Any], w: dict[str, str]) -> list[str]:
         if text := w.get(warning["code"]):
             for k, v in warning.items():
                 text = text.replace(f"{{{k}}}", ", ".join(v) if isinstance(v, list) else str(v))
-            out.append(text)
+            out.append(text.replace(" ({error})", ""))  # older ones have no reason
     return out + [f"{w['assumption']}: {a}" for a in research["plan"].get("assumptions", [])]
 
 
@@ -121,7 +127,10 @@ def markdown(
     groups: list[dict[str, Any]],
     spec: RecordSpec | None,
     method: dict[str, Any],
+    brief: bool = False,
 ) -> str:
+    """brief (R-55): what an agent needs to answer, without the details, the data nor the sources
+    that nothing cites. It says where to find them."""
     w = WORDS.get(research["params"]["language"], WORDS["en"])
     report = research["report"]
     out = [f"# {research['plan']['title']}", f"> {research['query']}"]
@@ -134,7 +143,8 @@ def markdown(
             for f in report["findings"]
         )
     )
-    out.append(report["body"])
+    if not brief:
+        out.append(report["body"])
     if groups:
         out.append(f"## {w['groups']}")
         out.append(
@@ -142,7 +152,7 @@ def markdown(
                 f"- **{g['title']}** ({g['sources']} {w['count']}) {g['summary']}" for g in groups
             )
         )
-    if records and spec:
+    if records and spec and not brief:
         out.append(f"## {spec.name}")
         head = [f.label for f in spec.fields] + [w["sources"]]
         lines = ["| " + " | ".join(map(_cell, head)) + " |", "|" + "---|" * len(head)]
@@ -172,9 +182,16 @@ def markdown(
             out += [f"## {label}", "\n".join(f"- {x}" for x in report[key])]
     if known := limits(research, w):
         out += [f"## {w['limits']}", "\n".join(f"- {x}" for x in known)]
+    if brief:
+        shown = {int(n) for n in re.findall(r"\[(\d+)\]", "\n".join(out))}
+        shown |= {n for f in report["findings"] for n in f["sources"]}
+        sources = [s for s in sources if s["number"] in shown]
+        rows = [w["table"].replace("{count}", str(len(records)))] if records else []
+        out.append("\n".join(f"- {x}" for x in (w["brief"], *rows)))
     counts = w["counts"].format(**{k: v for k, v in method.items() if isinstance(v, int)})
     covered = [f"- {c['question']} ({c['sources']} {w['independent']})" for c in method["coverage"]]
-    out += [f"## {w['method']}", "\n".join([f"- {counts}", *covered])]
+    if not brief:
+        out += [f"## {w['method']}", "\n".join([f"- {counts}", *covered])]
     out.append(f"## {w['sources']}")
     out.append(
         "\n".join(

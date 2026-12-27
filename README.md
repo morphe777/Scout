@@ -51,6 +51,8 @@ claude mcp add --transport http scout https://scout-mcp.example.test/ --header "
 ```
 Main tools: `list_profiles`, `start_research`, `get_research`, `get_report`, `get_records`, `ask_research`, `list_researches`, `list_watches`, `quick_search`, `read_page`.
 
+`get_report` gives agents a brief version by default; `format="markdown"` gives the whole report, `get_records` the data.
+
 ## Limits
 - Quality depends on the models chosen and on the engines connected: at least one web engine is needed.
 - Browserless opens pages in a real browser: Scout makes it refuse private addresses, but keep it on a network that cannot reach your other services.

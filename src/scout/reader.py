@@ -28,7 +28,7 @@ from scout.engines.community import (
     stackexchange_thread,
     wikipedia_article,
 )
-from scout.net import resolve_public
+from scout.net import bad_certificate, resolve_public
 
 log = logging.getLogger("scout.reader")
 
@@ -349,7 +349,8 @@ class Reader:
                 timeout=45,
             )
         except httpx.HTTPError as e:
-            log.warning("Browserless unreachable: %s", type(e).__name__)
+            why = "certificate refused" if bad_certificate(e) else type(e).__name__
+            log.warning("Browserless unreachable: %s", why)
             return None
         if response.status_code >= 400:
             return None

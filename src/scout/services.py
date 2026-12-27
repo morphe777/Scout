@@ -25,6 +25,7 @@ from scout.reader import Page, Reader
 from scout.store import Store
 
 BACKUP_S = 300  # the backup serves so long before the first model is tried again
+PARTIAL = {"read", "group", "verify"}  # R-24: a part of these is worth having
 UNREADABLE = 3  # refusals in a row
 UNREADABLE_DAYS = 30
 UI = "admin"  # the person, in the interface
@@ -190,6 +191,7 @@ class Services:
                 return await self.llm.ask(
                     model, system, user, schema, max_tokens, recorder(model), guard,
                     2 if following else 4,  # no need to insist when another one is ready
+                    step in PARTIAL,
                 )  # fmt: skip
             except LLMError as e:
                 if following is None or not is_down(e):
