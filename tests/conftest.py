@@ -57,6 +57,7 @@ class Harness:
                 "fast_model": {"provider_id": 1, "model": "fast-1", **price},
                 "smart_model": {"provider_id": 1, "model": "smart-1", **price},
                 "usd_eur": 1.0,
+                "rate_auto": False,
             }
         )
         self.store.save_connector("searxng", True, {"url": SEARXNG}, 0)

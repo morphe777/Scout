@@ -74,6 +74,33 @@ test.describe
       await expect(page.getByText("sur un plafond de 12,50 €")).toBeVisible();
     });
 
+    test("rate of the dollar: read from the bank, then typed", async ({ page }) => {
+      await login(page, "/administration");
+      const card = page.locator("form", { has: page.getByLabel("Valeur d'un dollar") });
+      const rate = card.getByLabel("Valeur d'un dollar", { exact: true });
+      const daily = card.getByRole("switch", { name: "Mettre à jour chaque jour" });
+      await expect(daily).toBeChecked();
+      await expect(rate).toBeDisabled();
+      await expect(rate).toHaveValue("0,935");
+      await expect(card.getByText("Cours de la BCE du 24/12/2026")).toBeVisible();
+      await daily.click();
+      await rate.fill("0,9");
+      await card.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(card.getByText("Enregistré", { exact: true })).toBeVisible();
+      await page.reload();
+      await expect(rate).toHaveValue("0,9");
+      await expect(card.getByText("Taux saisi à la main")).toBeVisible();
+      await card.getByRole("button", { name: "Mettre à jour", exact: true }).click();
+      await expect(rate).toHaveValue("0,935");
+      await rate.fill("0,9");
+      await card.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(card.getByText("Taux saisi à la main")).toBeVisible();
+      await daily.click();
+      await card.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(rate).toHaveValue("0,935");
+      await expect(card.getByText("Cours de la BCE du 24/12/2026")).toBeVisible();
+    });
+
     test("a research, from the request to the sources", async ({ page }) => {
       await login(page);
       await page

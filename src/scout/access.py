@@ -57,6 +57,7 @@ ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/api/settings"): UI,
     ("PUT", "/api/settings"): UI,
     ("PUT", "/api/settings/language"): UI,
+    ("POST", "/api/settings/rate/update"): UI,
     ("POST", "/api/settings/webhook/test"): UI,
     ("GET", "/api/connectors"): UI,
     ("PUT", "/api/connectors/{connector_id}"): UI,

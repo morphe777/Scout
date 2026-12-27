@@ -20,6 +20,8 @@ DEFAULTS: dict[str, Any] = {
     "research_cap_eur": 1.0,
     "month_cap_eur": 20.0,
     "usd_eur": 0.92,
+    # The rate above follows the European Central Bank, once a day.
+    "rate_auto": True,
     "parallel_researches": 2,
     "parallel_pages": 4,
     "page_chars": 24000,
@@ -34,6 +36,9 @@ DEFAULTS: dict[str, Any] = {
     "webhook_url": "",
     "public_url": "",
 }
+
+# Unknown (null) as soon as one call was made before the dollars were kept: never a partial sum.
+SUM_USD = "CASE WHEN count(*) = count(cost_usd) THEN coalesce(sum(cost_usd), 0) END"
 
 
 def row_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -300,7 +305,13 @@ class Store:
 
     # ---- spending ----
 
-    def record_call(self, **call: Any) -> None:
+    def record_call(
+        self, *, cost_usd: float = 0.0, usd_eur: float | None = None, **call: Any
+    ) -> None:
+        """R-07: dollars, rate and euros are written together and never change afterwards.
+        usd_eur: the rate already used to check the caps, else the one of now."""
+        rate = self.settings()["usd_eur"] if usd_eur is None else usd_eur
+        call |= {"cost_usd": cost_usd, "usd_eur": rate, "cost_eur": cost_usd * rate}
         if call.get("research_id"):
             sql, key = "SELECT project FROM researches WHERE id = ?", call["research_id"]
         else:
@@ -317,6 +328,10 @@ class Store:
                 "SELECT coalesce(sum(cost_eur), 0) FROM calls WHERE research_id = ?", research_id
             )
         )
+
+    def spent_usd(self, research_id: str) -> float | None:
+        value = self.value(f"SELECT {SUM_USD} FROM calls WHERE research_id = ?", research_id)  # noqa: S608
+        return None if value is None else float(value)
 
     def month_spent(self, caller: str | None = None, project: str | None = None) -> float:
         sql = "SELECT coalesce(sum(cost_eur), 0) FROM calls WHERE at >= ?"

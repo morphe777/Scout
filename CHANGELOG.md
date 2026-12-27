@@ -2,6 +2,13 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.4.0] - 2026-12-27
+### Added
+- Each call keeps its dollars, the rate of that moment and its euros. They never change afterwards, whatever the rate becomes.
+- Rate of the dollar read every day from the European Central Bank, on by default: it replaces the rate typed before. Turn it off in Administration to type your own; a button reads it at once.
+- Without an answer of the bank, the last known rate stays, the next try comes an hour later and Administration says so. No research waits.
+- Dollars next to the euros in a research and in Spending, in the API and in the MCP server (`cost_usd`). Calls made before this version have no dollars: shown as unknown, never guessed.
+
 ## [0.3.0] - 2026-12-27
 ### Added
 - A model for each type of call: reflection, sorting, reading, writing, check. A type without its own keeps the fast or the strong model: nothing changes until you set one.

@@ -26,7 +26,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { dateTime, decimal, duration, euros, field, hour, money, NONE, num } from "@/format";
+import {
+  dateTime,
+  decimal,
+  dollars,
+  duration,
+  euros,
+  field,
+  hour,
+  money,
+  NONE,
+  num,
+} from "@/format";
 import { useI18n } from "@/i18n";
 import { usePhone } from "@/lib/phone";
 import { cn } from "@/lib/utils";
@@ -954,6 +965,14 @@ function PathTab({ r }: { r: Detail }) {
               value: (c) => c.eur,
               render: (c) => euros(lang, c.eur),
             },
+            {
+              key: "usd",
+              label: t("cost.dollars"),
+              align: "right",
+              className: "whitespace-nowrap max-sm:hidden",
+              value: (c) => c.usd,
+              render: (c) => dollars(lang, c.usd),
+            },
           ]}
         />
       </Card>
@@ -1116,6 +1135,7 @@ export function ResearchPage() {
               {dateTime(lang, r.created_at)}
               {r.active_s > 0 && !isActive(r.status) && ` · ${duration(r.active_s)}`} ·{" "}
               {euros(lang, r.cost_eur)} ·{" "}
+              {r.cost_usd == null ? t("cost.noDollars") : dollars(lang, r.cost_usd)} ·{" "}
               {r.caller === "admin" ? t("caller.admin") : t("caller.by", { name: r.caller })}
               {r.project && ` · ${r.project}`}
             </span>

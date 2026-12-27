@@ -153,10 +153,12 @@ def build_mcp(api: Any) -> Any:
         partial (ended early, see warnings), failed (see error), cancelled.
         assumptions: how Scout understood what the request left open. follow_ups: the questions
         asked with ask_research and their answers. profile_id is empty until Scout has chosen.
+        cost_eur: converted at the rate of the day of each call, never changed afterwards.
+        cost_usd: null for a research older than this figure.
         """
         r = await call("GET", f"/researches/{research_id}", params={"wait": wait_seconds})
         keys = ("id", "title", "status", "stage", "profile_id", "depth", "progress", "questions",
-                "warnings", "error", "error_detail", "cost_eur", "created_at", "finished_at", "answer", "project", "confidential")  # fmt: skip
+                "warnings", "error", "error_detail", "cost_eur", "cost_usd", "created_at", "finished_at", "answer", "project", "confidential")  # fmt: skip
         follow = ("question", "status", "answer", "enough", "error")
         return {
             **{k: r[k] for k in keys},
@@ -263,6 +265,7 @@ def build_mcp(api: Any) -> Any:
             "status",
             "created_at",
             "cost_eur",
+            "cost_usd",
             "answer",
         )
         return {"total": r["total"], "items": [{k: i[k] for k in keys} for i in r["items"]]}

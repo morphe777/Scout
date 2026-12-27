@@ -93,6 +93,8 @@ export type Summary = {
   finished_at: string | null;
   active_s: number;
   cost_eur: number;
+  // Null: made before the dollars were kept.
+  cost_usd: number | null;
   error: string | null;
   error_detail: string;
   answer: string | null;
@@ -249,6 +251,7 @@ export type Detail = Summary & {
     input_tokens: number;
     output_tokens: number;
     eur: number;
+    usd: number | null;
     errors: number;
   }[];
 };
@@ -406,6 +409,10 @@ export type Settings = {
   research_cap_eur: number | null;
   month_cap_eur: number | null;
   usd_eur: number;
+  rate_auto: boolean;
+  // Day of the bank's rate, null when it was typed.
+  rate_day: string | null;
+  rate_error: string | null;
   parallel_researches: number;
   parallel_pages: number;
   page_chars: number;
@@ -437,6 +444,7 @@ export type Token = {
 export type SpendingLine = {
   name: string;
   eur: number;
+  usd: number | null;
   calls: number;
   tokens: number;
   errors: number;
@@ -447,6 +455,7 @@ export type SpendingLine = {
 export type Spending = {
   month: string;
   total_eur: number;
+  total_usd: number | null;
   estimated_eur: number;
   month_cap_eur: number | null;
   days: { day: string; eur: number }[];

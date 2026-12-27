@@ -9,7 +9,7 @@ import { SortableTable } from "@/components/sortable-table";
 import { codeText } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { dayShort, decimal, euros, field, monthLong, num, todayKey } from "@/format";
+import { dayShort, decimal, dollars, euros, field, monthLong, num, todayKey } from "@/format";
 import { type Key, useI18n } from "@/i18n";
 
 function shift(month: string, by: number): string {
@@ -139,6 +139,14 @@ function Lines({
             value: (r) => r.eur,
             render: (r) => euros(lang, r.eur),
           },
+          {
+            key: "usd",
+            label: t("cost.dollars"),
+            align: "right",
+            className: "whitespace-nowrap max-sm:hidden",
+            value: (r) => r.usd,
+            render: (r) => dollars(lang, r.usd),
+          },
         ]}
       />
     </Card>
@@ -160,6 +168,8 @@ function Projects({ data, current }: { data: Spending; current: boolean }) {
   const rows = names.map((name) => ({
     name,
     eur: spent.get(name)?.eur ?? 0,
+    // Nothing spent: 0. Spent before the dollars were kept: unknown.
+    usd: spent.has(name) ? (spent.get(name)?.usd ?? null) : 0,
     cap: data.project_caps[name] ?? null,
   }));
   return (
@@ -184,6 +194,14 @@ function Projects({ data, current }: { data: Spending; current: boolean }) {
             className: "whitespace-nowrap",
             value: (r) => r.eur,
             render: (r) => euros(lang, r.eur),
+          },
+          {
+            key: "usd",
+            label: t("cost.dollars"),
+            align: "right",
+            className: "whitespace-nowrap max-sm:hidden",
+            value: (r) => r.usd,
+            render: (r) => dollars(lang, r.usd),
           },
           {
             key: "cap",
@@ -331,6 +349,9 @@ export function SpendingPage() {
           <Card>
             <div className="flex flex-col gap-2">
               <p className="text-3xl font-semibold tabular-nums">{euros(lang, d.total_eur)}</p>
+              <p className="text-sm text-muted-foreground tabular-nums">
+                {d.total_usd == null ? t("cost.noDollars") : dollars(lang, d.total_usd)}
+              </p>
               {d.estimated_eur > 0 && (
                 <p className="text-sm text-muted-foreground">
                   {t("spending.estimated", { cost: euros(lang, d.estimated_eur) })}

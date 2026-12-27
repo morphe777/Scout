@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { decimal, field } from "@/format";
+import { day, decimal, field } from "@/format";
 import { type Key, type Language, useI18n } from "@/i18n";
 import { useInfo } from "./layout";
 
@@ -51,17 +51,29 @@ function CapsCard({ settings: s }: { settings: Settings }) {
   const [month, setMonth] = useState(field(lang, s.month_cap_eur ?? 20));
   const [noMonth, setNoMonth] = useState(s.month_cap_eur === null);
   const [rate, setRate] = useState(field(lang, s.usd_eur));
+  const [auto, setAuto] = useState(s.rate_auto);
+  const qc = useQueryClient();
+  const update = useMutation({
+    mutationFn: () => api<Settings>("/settings/rate/update", { method: "POST" }),
+    onSuccess: (now) => setRate(field(lang, now.usd_eur)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["settings"] }),
+  });
   return (
     <Card title={t("admin.caps")} text={t("admin.caps.text")}>
       <form
         className="flex flex-col gap-5"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({
-            research_cap_eur: noResearch ? null : decimal(research),
-            month_cap_eur: noMonth ? null : decimal(month),
-            usd_eur: decimal(rate) ?? s.usd_eur,
-          });
+          save.mutate(
+            {
+              research_cap_eur: noResearch ? null : decimal(research),
+              month_cap_eur: noMonth ? null : decimal(month),
+              rate_auto: auto,
+              ...(auto ? {} : { usd_eur: decimal(rate) ?? s.usd_eur }),
+            },
+            // Turned on: the rate of the bank is shown at once.
+            { onSuccess: () => auto && !s.rate_day && update.mutate() },
+          );
         }}
       >
         <div className="grid gap-5 sm:grid-cols-2">
@@ -102,26 +114,60 @@ function CapsCard({ settings: s }: { settings: Settings }) {
               <FieldLabel
                 htmlFor="rate"
                 text={t("admin.rate")}
-                help={<Help title="admin.rate" lines={["admin.rate.help"]} />}
+                help={
+                  <Help
+                    title="admin.rate"
+                    lines={["admin.rate.help", "admin.rate.help2", "admin.rate.help3"]}
+                  />
+                }
               />
             }
           >
-            <div className="relative w-36">
-              <Input
-                id="rate"
-                inputMode="decimal"
-                required
-                pattern={NUMBER}
-                className="pr-8"
-                value={rate}
-                onChange={(e) => setRate(e.target.value)}
-              />
-              <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground">
-                €
-              </span>
+            <div className="flex items-center gap-2">
+              <div className="relative w-36">
+                <Input
+                  id="rate"
+                  inputMode="decimal"
+                  required
+                  disabled={auto}
+                  pattern={NUMBER}
+                  className="pr-8"
+                  value={auto ? field(lang, s.usd_eur) : rate}
+                  onChange={(e) => setRate(e.target.value)}
+                />
+                <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground">
+                  €
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={update.isPending}
+                onClick={() => update.mutate()}
+              >
+                {t("admin.rate.update")}
+              </Button>
             </div>
+            <p className="text-[13px] text-muted-foreground" aria-live="polite">
+              {s.rate_day
+                ? t("admin.rate.day", { day: day(lang, s.rate_day) })
+                : t("admin.rate.typed")}
+            </p>
+            <label className="flex items-center gap-3 text-sm pointer-coarse:min-h-11">
+              <Switch
+                checked={auto}
+                onCheckedChange={(on) => {
+                  setAuto(on);
+                  setRate(field(lang, s.usd_eur));
+                }}
+              />
+              {t("admin.rate.auto")}
+            </label>
           </Field>
         </div>
+        {s.rate_error && !update.isPending && (
+          <Notice tone="warning">{t("admin.rate.failed", { error: s.rate_error })}</Notice>
+        )}
         <ErrorText error={save.error} />
         <div className="flex items-center gap-4">
           <Button type="submit" disabled={save.isPending}>

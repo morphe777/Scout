@@ -11,12 +11,16 @@ export function num(lang: Language, n: number | null | undefined, digits = 0): s
 }
 
 // Small amounts keep enough digits to be read: 0,004 € and not 0,00 €.
-export function euros(lang: Language, n: number | null | undefined): string {
+export const euros = (lang: Language, n: number | null | undefined) => amount(lang, n, "EUR");
+export const dollars = (lang: Language, n: number | null | undefined) => amount(lang, n, "USD");
+function amount(lang: Language, n: number | null | undefined, currency: "EUR" | "USD"): string {
   if (n == null) return NONE;
   const small = n > 0 && n < 0.1;
   return new Intl.NumberFormat(locale(lang), {
     style: "currency",
-    currency: "EUR",
+    currency,
+    // « 1,40 $ » and not « 1,40 $US ».
+    currencyDisplay: "narrowSymbol",
     minimumFractionDigits: 2,
     maximumFractionDigits: small ? 4 : 2,
   }).format(n);

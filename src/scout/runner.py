@@ -42,6 +42,7 @@ class Runner:
         self.asked: dict[int, asyncio.Task[None]] = {}
         self._wake = asyncio.Event()
         self._loop: asyncio.Task[None] | None = None
+        self._rate: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         # R-40: interrupted by a restart, they go on where they were.
@@ -54,7 +55,9 @@ class Runner:
         self._loop = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
-        tasks = [t for t in (self._loop, *self.tasks.values(), *self.asked.values()) if t]
+        tasks = [
+            t for t in (self._loop, self._rate, *self.tasks.values(), *self.asked.values()) if t
+        ]
         tasks += self.s.notifier.tasks
         for t in tasks:
             t.cancel()
@@ -72,6 +75,11 @@ class Runner:
             except Exception:
                 log.exception("purge and backup")
             try:
+                if self.s.rates.due():  # aside: a silent bank must not delay the queue
+                    self._rate = asyncio.create_task(self._read_rate())
+            except Exception:
+                log.exception("rate")
+            try:
                 self.run_watches()
             except Exception:
                 log.exception("watches")
@@ -85,6 +93,14 @@ class Runner:
                 await asyncio.wait_for(self._wake.wait(), 60)
             except TimeoutError:
                 continue
+
+    async def _read_rate(self) -> None:
+        try:
+            await self.s.rates.update(daily=True)
+        except ScoutError:
+            pass  # logged, shown in the settings, tried again in an hour
+        except Exception:
+            log.exception("rate")
 
     def backup(self) -> None:
         """R-71: once a day, whatever the number of restarts; nothing to save before the password."""

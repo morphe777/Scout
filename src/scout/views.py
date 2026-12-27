@@ -9,7 +9,7 @@ from scout.domain.profile import Profile
 from scout.domain.research import volume
 from scout.domain.urls import domain_of
 from scout.pipeline import coverage, research_records
-from scout.store import Store
+from scout.store import SUM_USD, Store
 
 
 def sources(store: Store, research_id: str) -> list[dict[str, Any]]:
@@ -117,6 +117,8 @@ def summary(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "finished_at": iso(r["finished_at"]),
         "active_s": round(r["active_s"]),
         "cost_eur": store.spent(r["id"]),
+        # Null: made before the dollars were kept.
+        "cost_usd": store.spent_usd(r["id"]),
         "error": r["error"],
         "error_detail": r["error_detail"],
         "answer": (r["report"] or {}).get("answer"),
@@ -173,11 +175,11 @@ def detail(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "costs": [
             {**c, "type": TYPE_OF.get(c["step"])}
             for c in store.all(
-                """SELECT kind, service, model, step, count(*) AS calls,
+                f"""SELECT kind, service, model, step, count(*) AS calls,
                    sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
-                   sum(cost_eur) AS eur, sum(ms) AS ms, sum(error IS NOT NULL) AS errors
+                   sum(cost_eur) AS eur, {SUM_USD} AS usd, sum(ms) AS ms, sum(error IS NOT NULL) AS errors
                    FROM calls WHERE research_id = ?
-                   GROUP BY kind, service, model, step ORDER BY eur DESC, calls DESC""",
+                   GROUP BY kind, service, model, step ORDER BY eur DESC, calls DESC""",  # noqa: S608
                 r["id"],
             )
         ],

@@ -20,6 +20,7 @@ from scout.engines.registry import ENGINES, INTERNAL
 from scout.llm import LLM, Model, Usage
 from scout.net import service_client, web_client
 from scout.notify import Notifier
+from scout.rates import Rates
 from scout.reader import Page, Reader
 from scout.store import Store
 
@@ -48,6 +49,7 @@ class Services:
         self.month_hold = Hold()
         self.holds: dict[tuple[str, str], Hold] = {}
         self.notifier = Notifier(store, self.client)
+        self.rates = Rates(store, self.client)
         self._gates: dict[tuple[int, int], asyncio.Semaphore] = {}
         self.down: dict[tuple[str, str], float] = {}  # provider and model -> until when
 
@@ -177,7 +179,7 @@ class Services:
                     research_id=research_id, caller=caller, profile_id=profile_id, kind="llm",
                     service=model.provider, model=model.model, step=step,
                     input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                    cost_eur=usage.cost_eur, ms=usage.ms, error=usage.error,
+                    cost_usd=usage.cost_usd, usd_eur=model.rate, ms=usage.ms, error=usage.error,
                     estimated=int(usage.estimated),
                 )  # fmt: skip
 
@@ -214,8 +216,8 @@ class Services:
         if service is None:
             raise EngineError("engine_off")
         price = self.store.connector(engine.connector)["cost_usd"] * engine.units
-        cost = price * self.store.settings()["usd_eur"]
-        with budget.hold(cost):
+        rate = self.store.settings()["usd_eur"]
+        with budget.hold(price * rate):
             await self.pace.wait(engine)
             started = time.monotonic()
             error: str | None = None
@@ -234,7 +236,7 @@ class Services:
             finally:
                 self.store.record_call(
                     research_id=research_id, caller=caller, profile_id=profile_id, kind="search",
-                    service=engine_id, cost_eur=0 if error else cost,
+                    service=engine_id, cost_usd=0 if error else price, usd_eur=rate,
                     ms=int((time.monotonic() - started) * 1000), error=error,
                 )  # fmt: skip
 

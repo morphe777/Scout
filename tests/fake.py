@@ -52,6 +52,8 @@ class World:
         self.follow_text = "Yes, in 2 days [1]."
         self.last_llm: dict[str, Any] = {}
         self.dead_llm: set[str] = set()  # hosts of the providers that do not answer
+        # The European Central Bank: dollars for one euro, and the day. None: no answer.
+        self.ecb: tuple[str, str] | None = ("1.0695", "2026-12-24")
         self.served: list[tuple[str, str]] = []  # host and model of each call
 
     # ---- services ----
@@ -74,6 +76,16 @@ class World:
             if self.search_fails:
                 return httpx.Response(400)
             return httpx.Response(200, json={"results": self.results(request.url.params["q"])})
+        if request.url.host == "www.ecb.europa.eu":
+            if self.ecb is None:
+                raise httpx.ConnectError("refused")
+            rate, day = self.ecb
+            return httpx.Response(
+                200,
+                text=f"""<gesmes:Envelope><Cube><Cube time='{day}'>
+                <Cube currency='USD' rate='{rate}'/><Cube currency='JPY' rate='168.3'/>
+                </Cube></Cube></gesmes:Envelope>""",
+            )
         if request.url.host == "google.serper.dev":
             self.calls.append(("serper", json.loads(request.content)["q"]))
             if self.serper_status != 200:

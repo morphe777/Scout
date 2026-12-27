@@ -41,20 +41,20 @@ class Model:
     gate: asyncio.Semaphore
     rate: float  # EUR for one USD
 
-    def cost_eur(self, tokens_in: float, tokens_out: float, reported: float | None = None) -> float:
+    def cost_usd(self, tokens_in: float, tokens_out: float) -> float:
         if self.free:
             return 0.0
-        usd = reported
-        if usd is None:
-            usd = (tokens_in * (self.input_usd or 0) + tokens_out * (self.output_usd or 0)) / 1e6
-        return usd * self.rate
+        return (tokens_in * (self.input_usd or 0) + tokens_out * (self.output_usd or 0)) / 1e6
+
+    def cost_eur(self, tokens_in: float, tokens_out: float) -> float:
+        return self.cost_usd(tokens_in, tokens_out) * self.rate
 
 
 @dataclass
 class Usage:
     input_tokens: int
     output_tokens: int
-    cost_eur: float
+    cost_usd: float
     ms: int
     error: str | None = None
     estimated: bool = False
@@ -170,7 +170,7 @@ class LLM:
         strict = True
         limit_key = "max_tokens"
         size = estimate_tokens(json.dumps([messages, schema], ensure_ascii=False))
-        worst = model.cost_eur(size, max_tokens)
+        worst = model.cost_usd(size, max_tokens)
         for attempt in range(4):
             body: dict[str, Any] = {
                 "model": model.model,
@@ -196,7 +196,7 @@ class LLM:
             code, detail = "llm_unreachable", ""
             billed = True  # when in doubt
             try:
-                with guard(worst):  # R-02: before every request, retries included
+                with guard(worst * model.rate):  # R-02: before every request, retries included
                     response = await self.client.post(
                         f"{model.base_url.rstrip('/')}/chat/completions",
                         json=body,
@@ -287,18 +287,18 @@ class LLM:
         estimated = not (tokens_in or tokens_out or reported)
         if estimated:
             tokens_in, tokens_out = size, estimate_tokens(text)
-        cost = model.cost_eur(tokens_in, tokens_out)
+        cost = model.cost_usd(tokens_in, tokens_out)
         if isinstance(reported, int | float) and reported > 0:
             details = usage.get("cost_details") or {}
             if usage.get("is_byok"):  # the provider's own bill comes on top
                 reported += float(details.get("upstream_inference_cost") or 0)
-            cost = model.cost_eur(0, 0, float(reported))
+            cost = 0.0 if model.free else float(reported)
         elif reported is not None and cost > 0:
             # « 0 » for a model that has a price: no cap could be kept with it.
             estimated = True
         record(Usage(tokens_in, tokens_out, cost, ms, None, estimated))
         log.info(
-            "model=%s ms=%d in=%d out=%d eur=%.5f", model.model, ms, tokens_in, tokens_out, cost
+            "model=%s ms=%d in=%d out=%d usd=%.5f", model.model, ms, tokens_in, tokens_out, cost
         )
         return text, str(choice.get("finish_reason") or "")
 

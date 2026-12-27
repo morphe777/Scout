@@ -369,9 +369,9 @@ async def test_r44b_then_the_shorter_query(h: Harness) -> None:
 def test_an_older_database_is_brought_up_to_date(tmp_path: Path) -> None:
     path = tmp_path / "scout.db"
     with sqlite3.connect(path) as conn:
-        for script in MIGRATIONS[:-1]:
+        for script in MIGRATIONS[:2]:
             conn.executescript(script.replace("fold(", "lower("))
-        conn.execute(f"PRAGMA user_version = {len(MIGRATIONS) - 1}")
+        conn.execute("PRAGMA user_version = 2")
         conn.execute("INSERT INTO providers (name, base_url) VALUES ('P', 'http://p.test')")
     assert not migrate(path)
     with sqlite3.connect(path) as conn:

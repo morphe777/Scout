@@ -49,7 +49,7 @@ from scout.profiles import builtins
 from scout.reader import ReadError
 from scout.runner import Runner
 from scout.services import UI, Services
-from scout.store import Store
+from scout.store import SUM_USD, Store
 from scout.vault import Vault
 
 log = logging.getLogger("scout")
@@ -198,7 +198,9 @@ class SettingsIn(Body):
 
     research_cap_eur: float | None = Field(default=None, gt=0, le=10000)
     month_cap_eur: float | None = Field(default=None, gt=0, le=100000)
+    # Typed by the person: only stays with rate_auto = false.
     usd_eur: float = Field(default=0.92, gt=0.1, lt=10)
+    rate_auto: bool = True
     parallel_researches: int = Field(default=2, ge=1, le=10)
     parallel_pages: int = Field(default=4, ge=1, le=16)
     page_chars: int = Field(default=24000, ge=4000, le=200000)
@@ -873,7 +875,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
         def by(column: str) -> list[dict[str, Any]]:
             return store.all(
-                f"""SELECT {column} AS name, sum(cost_eur) AS eur, count(*) AS calls,
+                f"""SELECT {column} AS name, sum(cost_eur) AS eur, {SUM_USD} AS usd, count(*) AS calls,
                     sum(input_tokens + output_tokens) AS tokens, sum(error IS NOT NULL) AS errors,
                     count(DISTINCT research_id) AS researches
                     FROM calls WHERE at >= ? AND at < ? GROUP BY 1 ORDER BY eur DESC, calls DESC""",  # noqa: S608
@@ -884,7 +886,8 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             """What each type of call costs, how long it takes and how often it fails."""
             cases = " ".join(f"WHEN '{step}' THEN '{kind}'" for step, kind in TYPE_OF.items())
             return store.all(
-                f"""SELECT CASE step {cases} END AS name, sum(cost_eur) AS eur, count(*) AS calls,
+                f"""SELECT CASE step {cases} END AS name, sum(cost_eur) AS eur, {SUM_USD} AS usd,
+                    count(*) AS calls,
                     sum(input_tokens + output_tokens) AS tokens, sum(error IS NOT NULL) AS errors,
                     coalesce(avg(CASE WHEN error IS NULL THEN ms END), 0) AS avg_ms,
                     count(DISTINCT research_id) AS researches
@@ -900,6 +903,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return {
             "month": first.strftime("%Y-%m"),
             "total_eur": sum(days.values()),
+            # Null when the month has calls made before the dollars were kept.
+            "total_usd": store.value(
+                f"SELECT {SUM_USD} FROM calls WHERE at >= ? AND at < ?",  # noqa: S608
+                *span,
+            ),
             # Calls whose provider gave no figure, or that never answered.
             "estimated_eur": store.value(
                 "SELECT coalesce(sum(cost_eur), 0) FROM calls WHERE estimated AND at >= ? AND at < ?",
@@ -924,6 +932,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             **store.settings(),
             "language": store.language(),
             "webhook_error": error,
+            **s.rates.state(),
             "same_checker": same_checker(s),
         }
 
@@ -934,6 +943,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         except ScoutError:
             return False
         return (a.provider, a.model) == (b.provider, b.model)
+
+    @api.post("/settings/rate/update")
+    async def update_rate(s: Srv) -> dict[str, Any]:
+        await s.rates.update()
+        return await get_settings(s)
 
     @api.post("/settings/webhook/test")
     async def test_webhook(s: Srv) -> dict[str, bool]:
@@ -1067,11 +1081,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         seen: dict[str, Any] = {}
 
         def record(usage: Any) -> None:
-            seen.update(ms=usage.ms, cost_eur=usage.cost_eur)
+            seen.update(ms=usage.ms, cost_eur=usage.cost_usd * model.rate)
             store.record_call(
                 caller=UI, kind="llm", service=model.provider, model=model.model, step="test",
                 input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-                cost_eur=usage.cost_eur, ms=usage.ms, error=usage.error,
+                cost_usd=usage.cost_usd, usd_eur=model.rate, ms=usage.ms, error=usage.error,
                 estimated=int(usage.estimated),
             )  # fmt: skip
 

@@ -154,6 +154,13 @@ MIGRATIONS = [
     -- Made again without the period, on the same site.
     ALTER TABLE queries ADD COLUMN undated INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    -- R-07: what was paid in dollars, and the rate of that moment. Null: call made before they
+    -- were kept. Its euros stay as they are. What was free is 0 in both.
+    ALTER TABLE calls ADD COLUMN cost_usd REAL;
+    ALTER TABLE calls ADD COLUMN usd_eur REAL;
+    UPDATE calls SET cost_usd = 0 WHERE cost_eur = 0;
+    """,
 ]
 
 

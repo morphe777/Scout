@@ -305,7 +305,7 @@ async def test_r70_alerts(h: Harness) -> None:
     status = 200
     h.store.save_settings({"month_cap_eur": 1})
     for cost in (0.5, 0.35, 0.05, 0.1):
-        h.store.record_call(caller="admin", kind="llm", service="x", cost_eur=cost)
+        h.store.record_call(caller="admin", kind="llm", service="x", cost_usd=cost)
         for _ in range(2):
             h.services.notifier.check_budget()
     await asyncio.sleep(0.05)
