@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 import httpx
 
 from scout.domain.errors import EngineError
-from scout.net import bad_certificate
+from scout.net import no_answer
 
 
 @dataclass(frozen=True)
@@ -98,10 +98,10 @@ async def call(client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) 
         try:
             response = await client.request(method, url, **kwargs)
         except httpx.HTTPError as e:
-            if bad_certificate(e):
-                raise EngineError("engine_certificate") from None
-            if attempt == 2:
-                raise EngineError("engine_unreachable", type(e).__name__) from None
+            code = no_answer(e)
+            if attempt == 2 or code == "engine_certificate":
+                detail = type(e).__name__ if code == "engine_unreachable" else ""
+                raise EngineError(code, detail) from None
         else:
             if response.status_code < 400:
                 return response

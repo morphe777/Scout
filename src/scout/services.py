@@ -46,7 +46,7 @@ class Services:
         self.web = web or web_client()
         self.llm = LLM(self.client, pause)
         self.pace = Pace()
-        self.reader = Reader(self.web, self.service)
+        self.reader = Reader(self.web, self.service, store.checked)
         self.month_hold = Hold()
         self.holds: dict[tuple[str, str], Hold] = {}
         self.notifier = Notifier(store, self.client)

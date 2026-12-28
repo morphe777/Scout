@@ -449,7 +449,7 @@ function Editor({ initial, row }: { initial: Profile; row?: ProfileRow }) {
               value: e,
               label: codeText(t, "engine", e),
               off: !c.ready,
-              offLabel: t(c.enabled ? "engines.toSet" : "engines.off"),
+              offLabel: t(c.enabled ? "engines.to_set" : "engines.off"),
             })),
           )}
         />

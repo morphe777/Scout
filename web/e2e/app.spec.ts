@@ -52,8 +52,23 @@ test.describe
       await page.getByLabel("Adresse").fill("http://searxng.example.test");
       await page.getByRole("button", { name: "Enregistrer" }).click();
       await expect(page.getByText(/Aucun moteur web n'est prêt/)).toBeHidden();
+      // « Prêt » only once it has answered.
+      const row = page.getByRole("listitem").filter({ hasText: "SearXNG" });
+      await expect(row.getByText("À tester", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Tester" }).click();
       await expect(page.getByText("Ça marche : 3 résultats.")).toBeVisible();
+      await expect(row.getByText("Prêt", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Réglages de SearXNG" }).click();
+
+      // The fake world answers, but it is not Browserless.
+      await page.getByRole("button", { name: "Réglages de Browserless" }).click();
+      const browser = page.getByRole("listitem").filter({ hasText: "Browserless" });
+      await browser.getByLabel("Adresse").fill("http://browserless.example.test");
+      await browser.getByRole("button", { name: "Enregistrer" }).click();
+      await expect(browser.getByText("À tester", { exact: true })).toBeVisible();
+      await browser.getByRole("button", { name: "Tester" }).click();
+      await expect(browser.getByRole("alert")).toContainText("réponse inattendue");
+      await expect(browser.getByText("En échec", { exact: true })).toBeVisible();
     });
 
     test("spending cap: a figure, then unlimited", async ({ page }) => {

@@ -376,6 +376,8 @@ export type Connector = {
   month_calls: number;
   month_errors: number;
   month_eur: number;
+  // ready: its last call or test went well. untested: nothing known with these settings.
+  state: "off" | "to_set" | "untested" | "failing" | "ready";
   last_error: string | null;
 };
 export type Provider = {

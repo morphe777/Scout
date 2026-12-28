@@ -216,17 +216,21 @@ class Store:
             state = self.connector(c.id)
             engines = [e.id for e in ENGINES.values() if e.connector == c.id]
             used = [month[e] for e in engines if e in month]
-            last = self.one(
-                f"SELECT error, at FROM calls WHERE service IN ({','.join('?' * len(engines)) or 'NULL'})"  # noqa: S608
-                " ORDER BY id DESC LIMIT 1",
-                *engines,
-            )
+            seen, error = self.health(c.id, engines)
+            ready = self.ready(c.id)
+            if not state["enabled"]:
+                known = "off"
+            elif not ready:
+                known = "to_set"
+            else:
+                known = "failing" if error else "ready" if seen else "untested"
             out.append(
                 {
                     "id": c.id,
                     "name": c.name,
                     "enabled": state["enabled"],
-                    "ready": self.ready(c.id),
+                    "ready": ready,
+                    "state": known,
                     "cost_usd": state["cost_usd"],
                     "engines": engines,
                     "options": [
@@ -242,10 +246,36 @@ class Store:
                     "month_calls": sum(u["calls"] for u in used),
                     "month_errors": sum(u["errors"] for u in used),
                     "month_eur": sum(u["eur"] for u in used),
-                    "last_error": last["error"] if last else None,
+                    "last_error": error,
                 }
             )
         return out
+
+    def health(self, connector_id: str, engines: list[str]) -> tuple[bool, str | None]:
+        """R-28: what its last call or test has shown with the present settings: (was there one,
+        its error code). It informs, it never turns a service off."""
+        row = self.one("SELECT * FROM connectors WHERE id = ?", connector_id) or {}
+        since = row.get("saved_at") or 0
+        last = self.one(
+            f"SELECT error, at FROM calls WHERE at >= ? AND service IN ({','.join('?' * len(engines)) or 'NULL'})"  # noqa: S608
+            " ORDER BY id DESC LIMIT 1",
+            since, *engines,
+        )  # fmt: skip
+        if last:
+            return True, last["error"].split(":")[0] if last["error"] else None
+        return row.get("checked_at") is not None, row.get("check_error")
+
+    def checked(self, connector_id: str, error: str | None) -> None:
+        known = CONNECTORS[connector_id]
+        self.run(
+            "INSERT OR IGNORE INTO connectors (id, enabled, cost_usd) VALUES (?, ?, ?)",
+            connector_id, int(known.enabled), known.cost_usd,
+        )  # fmt: skip
+        self.run(
+            "UPDATE connectors SET checked_at = ?, check_error = ? WHERE id = ?"
+            " AND (checked_at IS NULL OR check_error IS NOT ?)",
+            now(), error, connector_id, error,
+        )  # fmt: skip
 
     def save_connector(
         self, connector_id: str, enabled: bool, config: dict[str, str | None], cost_usd: float
@@ -259,8 +289,9 @@ class Store:
             if value:
                 out[o.key] = self.vault.seal(value) if o.secret else value
         self.run(
-            "INSERT OR REPLACE INTO connectors (id, enabled, config, cost_usd) VALUES (?, ?, ?, ?)",
-            connector_id, int(enabled), json.dumps(out), cost_usd,
+            "INSERT OR REPLACE INTO connectors (id, enabled, config, cost_usd, saved_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            connector_id, int(enabled), json.dumps(out), cost_usd, now(),
         )  # fmt: skip
 
     # ---- profiles ----

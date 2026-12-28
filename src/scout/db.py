@@ -161,6 +161,12 @@ MIGRATIONS = [
     ALTER TABLE calls ADD COLUMN usd_eur REAL;
     UPDATE calls SET cost_usd = 0 WHERE cost_eur = 0;
     """,
+    """
+    -- R-28: what the last test showed, and since when the settings are these ones.
+    ALTER TABLE connectors ADD COLUMN saved_at REAL NOT NULL DEFAULT 0;
+    ALTER TABLE connectors ADD COLUMN checked_at REAL;
+    ALTER TABLE connectors ADD COLUMN check_error TEXT;
+    """,
 ]
 
 

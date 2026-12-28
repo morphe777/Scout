@@ -1006,20 +1006,36 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         store.save_connector(connector_id, body.enabled, body.config, body.cost_usd)
         return {"ok": True}
 
+    async def read_example(s: Services, connector_id: str) -> None:
+        """R-27: a page that everybody knows, to tell the service from what else could answer."""
+        url = "https://example.com/"
+        try:
+            if connector_id == "wayback":
+                page = await s.reader._archive(url)
+            else:
+                service = s.service(connector_id)
+                page = await s.reader.browserless(service, url) if service else None
+        except ReadError as e:
+            if e.reason in ("empty", "format"):
+                raise EngineError("engine_unexpected") from None
+            raise EngineError("engine_error", e.reason) from None
+        if page is None or "Example" not in page.title + page.text:
+            raise EngineError("engine_unexpected")
+
     @api.post("/connectors/{connector_id}/test")
     async def test_connector(connector_id: str, s: Srv) -> dict[str, Any]:
         """One real, small call with the saved settings."""
         known_connector(connector_id)
         if not store.ready(connector_id):
             raise ScoutError("engine_off", status=409)
-        if connector_id == "browserless":
-            page = await s.reader._browser("https://example.com/")
-            if page is None or "Example" not in page.title + page.text:
-                raise EngineError("engine_unreachable")
+        if connector_id in ("browserless", "wayback"):
+            try:
+                await read_example(s, connector_id)
+            except EngineError as e:
+                store.checked(connector_id, e.code)
+                raise
+            store.checked(connector_id, None)
             return {"results": 1}
-        if connector_id == "wayback":
-            page = await s.reader._archive("https://example.com/")
-            return {"results": 1 if page else 0}
         engine = next(e for e in ENGINES.values() if e.connector == connector_id)
         words = {"best": "coffee", "papers": "sleep memory"}
         text = words["papers" if "papers" in type(engine).__module__ else "best"]

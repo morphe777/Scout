@@ -22,6 +22,29 @@ def bad_certificate(e: Exception) -> bool:
     return "CERTIFICATE_VERIFY_FAILED" in str(e)
 
 
+def no_answer(e: BaseException) -> str:
+    """R-27: why a service gave no answer, as an error code. The cause is deep in the chain."""
+    if bad_certificate(e if isinstance(e, Exception) else Exception()):
+        return "engine_certificate"
+    if isinstance(e, httpx.TimeoutException):
+        return "engine_timeout"
+    seen: list[BaseException] = []
+    left: list[BaseException | None] = [e]
+    while left:
+        cause = left.pop()
+        if cause is None or cause in seen:
+            continue
+        if isinstance(cause, socket.gaierror):
+            return "engine_dns"
+        if isinstance(cause, ConnectionRefusedError):
+            return "engine_closed"
+        seen.append(cause)
+        left += [cause.__cause__, cause.__context__]
+        if isinstance(cause, BaseExceptionGroup):
+            left += cause.exceptions
+    return "engine_unreachable"
+
+
 def ssl_context(ca_file: Path) -> ssl.SSLContext:
     context = ssl.create_default_context()
     if ca_file.is_file():

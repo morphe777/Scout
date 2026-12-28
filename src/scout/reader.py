@@ -28,7 +28,7 @@ from scout.engines.community import (
     stackexchange_thread,
     wikipedia_article,
 )
-from scout.net import bad_certificate, resolve_public
+from scout.net import no_answer, resolve_public
 
 log = logging.getLogger("scout.reader")
 
@@ -209,11 +209,25 @@ def extract_pdf(data: bytes) -> Page:
     return Page(text="\n".join(parts)[:MAX_TEXT], title=title)
 
 
+# What these say of Browserless is true for every page. The others may come from the page itself.
+BROKEN = {
+    "engine_certificate", "engine_closed", "engine_dns", "engine_refused", "engine_unreachable",
+}  # fmt: skip
+
+
 class Reader:
-    def __init__(self, web: httpx.AsyncClient, service: Callable[[str], Service | None]) -> None:
-        """service(connector id): its settings, or None when it is off or not set up."""
+    def __init__(
+        self,
+        web: httpx.AsyncClient,
+        service: Callable[[str], Service | None],
+        checked: Callable[[str, str | None], None] = lambda connector, error: None,
+    ) -> None:
+        """service(connector id): its settings, or None when it is off or not set up.
+        checked(connector id, error or None): what a call has just shown of it (R-28)."""
         self.web = web
         self.service = service
+        self.checked = checked
+        self.browser_s = 45.0
 
     async def read(self, url: str, browser: bool = True) -> Page:
         """The text of the page. ReadError with the reason of the first failure otherwise."""
@@ -335,6 +349,18 @@ class Reader:
             await resolve_public(urlsplit(url).hostname or "")
         except (httpcore.ConnectError, OSError):
             raise ReadError("private") from None
+        try:
+            page = await self.browserless(service, url)
+        except EngineError as e:
+            log.warning("Browserless: %s", e)
+            if e.code in BROKEN:
+                self.checked("browserless", e.code)
+            return None
+        self.checked("browserless", None)
+        return page
+
+    async def browserless(self, service: Service, url: str) -> Page:
+        """The page as a real browser shows it. EngineError with the true reason (R-27)."""
         params = {"token": service.config["token"]} if service.config.get("token") else {}
         try:
             response = await service.client.post(
@@ -346,14 +372,16 @@ class Reader:
                     "bestAttempt": True,
                     "rejectRequestPattern": PRIVATE_PATTERNS,
                 },
-                timeout=45,
+                timeout=self.browser_s,
             )
         except httpx.HTTPError as e:
-            why = "certificate refused" if bad_certificate(e) else type(e).__name__
-            log.warning("Browserless unreachable: %s", why)
-            return None
+            code = no_answer(e)
+            detail = type(e).__name__ if code == "engine_unreachable" else ""
+            raise EngineError(code, detail) from None
         if response.status_code >= 400:
-            return None
+            codes = {401: "engine_refused", 403: "engine_refused", 429: "engine_busy"}
+            code = codes.get(response.status_code, "engine_error")
+            raise EngineError(code, f"HTTP {response.status_code}")
         if final := response.headers.get("x-response-url"):
             try:  # the page may have sent the browser elsewhere
                 await resolve_public(urlsplit(final).hostname or "")

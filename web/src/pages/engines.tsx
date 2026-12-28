@@ -32,6 +32,13 @@ const GROUPS = [
   { key: "reading", ids: ["browserless", "wayback"] },
 ] as const;
 
+const TONE = {
+  to_set: "neutral",
+  untested: "neutral",
+  failing: "warning",
+  ready: "success",
+} as const;
+
 function ConnectorRow({ c }: { c: Connector }) {
   const { t, lang } = useI18n();
   const qc = useQueryClient();
@@ -69,17 +76,18 @@ function ConnectorRow({ c }: { c: Connector }) {
     mutationFn: () => api<{ results: number }>(`/connectors/${c.id}/test`, { method: "POST" }),
     onSettled: refresh,
   });
-  const toSet = c.enabled && !c.ready;
   return (
     <li className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0">
       <div className="flex items-center gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex flex-wrap items-center gap-2">
             <span className="font-medium">{c.name}</span>
-            {toSet ? (
-              <Badge>{t("engines.toSet")}</Badge>
-            ) : (
-              c.enabled && <Badge tone="success">{t("engines.ready")}</Badge>
+            {c.state !== "off" && (
+              <Badge tone={TONE[c.state]}>
+                <span className="inline-block first-letter:uppercase">
+                  {t(`engines.${c.state}`)}
+                </span>
+              </Badge>
             )}
           </span>
           <span className="text-sm text-muted-foreground">{t(`connector.${c.id}` as Key)}</span>
@@ -92,7 +100,7 @@ function ConnectorRow({ c }: { c: Connector }) {
           {c.last_error && c.ready && (
             <span className="text-[13px] text-warning">
               {t("engines.lastError", {
-                error: codeText(t, "error", c.last_error.split(":")[0]),
+                error: codeText(t, "error", c.last_error),
               })}
             </span>
           )}

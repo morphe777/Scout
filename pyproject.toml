@@ -1,6 +1,6 @@
 [project]
 name = "scout"
-version = "0.4.1"
+version = "0.4.2"
 description = "Scout: self-hosted research tool for AI agents. One engine, many research profiles, an admin interface and an MCP server"
 readme = "README.md"
 license = "MIT"

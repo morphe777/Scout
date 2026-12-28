@@ -2,6 +2,14 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.4.2] - 2026-12-28
+### Changed
+- Engines: « Ready » is shown only once the service has answered with its present settings, by a test or in a research. Before: « To test ». After an error: « Failing », with the reason. It informs only: a failing service is still tried.
+
+### Fixed
+- The test of Browserless said « service unreachable » for every failure. It now tells the true reason, as for the search engines: connection refused, address not found, no answer in time, certificate or token refused, or another service at this address.
+- The test of the web archive said that it worked when nothing came back.
+
 ## [0.4.1] - 2026-12-27
 ### Added
 - Brief report for agents: answer, key findings, groups, gaps, limits and the sources cited, without the data table.
