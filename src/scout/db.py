@@ -167,6 +167,32 @@ MIGRATIONS = [
     ALTER TABLE connectors ADD COLUMN checked_at REAL;
     ALTER TABLE connectors ADD COLUMN check_error TEXT;
     """,
+    """
+    -- R-83: why the collection ended. Null: not over, or made before it was kept and not known.
+    ALTER TABLE researches ADD COLUMN stop_reason TEXT;
+    UPDATE researches SET stop_reason = (
+        SELECT code FROM events e WHERE e.research_id = researches.id AND code IN (
+            'enough', 'saturated', 'stopped_by_user', 'stopped_too_long', 'budget_research',
+            'budget_month', 'budget_token', 'budget_project') ORDER BY e.id DESC LIMIT 1)
+    WHERE status IN ('completed', 'partial') AND NOT EXISTS (
+        SELECT 1 FROM events e WHERE e.research_id = researches.id AND code = 'resumed');
+    -- R-08: what the call could cost at most, to compare with what it did cost.
+    ALTER TABLE calls ADD COLUMN worst_usd REAL;
+    CREATE INDEX calls_step ON calls (step, model, service);
+    -- R-90: a question to all the researches of a project. researches: those it was answered from.
+    CREATE TABLE project_questions (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, at REAL NOT NULL, caller TEXT NOT NULL,
+        question TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        answer TEXT NOT NULL DEFAULT '', contradictions TEXT NOT NULL DEFAULT '[]',
+        enough INTEGER NOT NULL DEFAULT 0, sources TEXT NOT NULL DEFAULT '[]',
+        researches TEXT NOT NULL DEFAULT '[]', left_out INTEGER NOT NULL DEFAULT 0, error TEXT
+    );
+    CREATE INDEX project_questions_project ON project_questions (project);
+    -- What was drawn from a research goes with it.
+    CREATE TRIGGER project_questions_forget AFTER DELETE ON researches BEGIN
+        DELETE FROM project_questions WHERE instr(researches, '"' || OLD.id || '"') > 0;
+    END;
+    """,
 ]
 
 

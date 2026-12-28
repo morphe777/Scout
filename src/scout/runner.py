@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import suppress
 from typing import Any
 
-from scout import prompts
+from scout import projects, prompts
 from scout.domain.budget import Budget, Limit, effective_cap
 from scout.domain.clock import now, today
 from scout.domain.errors import ScoutError
@@ -16,14 +16,12 @@ from scout.domain.profile import Profile, for_request
 from scout.domain.research import ACTIVE, DONE, fix_citations
 from scout.domain.schedule import next_run
 from scout.pipeline import (
-    DIGEST,
     INCOMPLETE,
-    MAX_TOKENS,
-    TABLE,
     Pipeline,
     data_lines,
     sources_digest,
 )
+from scout.prices import DIGEST, MAX_TOKENS, TABLE, Prices
 from scout.services import UI, Services
 
 log = logging.getLogger("scout.runner")
@@ -39,7 +37,8 @@ class Runner:
         self.s = services
         self.store = services.store
         self.tasks: dict[str, asyncio.Task[None]] = {}
-        self.asked: dict[int, asyncio.Task[None]] = {}
+        # Questions being answered: id of the row, or « p » and its id for those to a project.
+        self.asked: dict[int | str, asyncio.Task[None]] = {}
         self._wake = asyncio.Event()
         self._loop: asyncio.Task[None] | None = None
         self._rate: asyncio.Task[None] | None = None
@@ -49,9 +48,11 @@ class Runner:
         for r in self.store.all("SELECT id FROM researches WHERE status = 'running'"):
             self.store.update(r["id"], status="queued")
             self.store.event(r["id"], "resumed")
-        self.store.run(
-            "UPDATE questions SET status = 'failed', error = 'interrupted' WHERE status = 'pending'"
-        )
+        for table in ("questions", "project_questions"):
+            self.store.run(
+                f"UPDATE {table} SET status = 'failed', error = 'interrupted'"  # noqa: S608
+                " WHERE status = 'pending'"
+            )
         self._loop = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -194,6 +195,10 @@ class Runner:
         data = Profile.model_validate(found["profile"])
         if profile is not None:
             data = for_request(data, params)
+        if profile is not None:  # else checked once Scout has chosen
+            asked = {"query": query, "context": context, "answer": "", "params": params,
+                     "profile": data.model_dump(), "profile_id": profile}  # fmt: skip
+            Prices(self.s, asked).check()  # R-09
         research_id = secrets.token_hex(5)
         self.store.run(
             "INSERT INTO researches (id, query, context, project, watch_id, profile_id, profile,"
@@ -317,18 +322,106 @@ class Runner:
             with suppress(ScoutError):  # ended on its own in the meantime
                 await self.cancel(r["id"])
                 stopped += 1
-        asking = "SELECT id FROM questions WHERE caller = ? AND status = 'pending'"
-        for q in self.store.all(asking, caller):
-            if task := self.asked.get(q["id"]):
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-                self.asked.pop(q["id"], None)
-        self.store.run(
-            "UPDATE questions SET status = 'failed', error = 'interrupted'"
-            " WHERE caller = ? AND status = 'pending'",
-            caller,
-        )
+        for table, prefix in (("questions", ""), ("project_questions", "p")):
+            asking = f"SELECT id FROM {table} WHERE caller = ? AND status = 'pending'"  # noqa: S608
+            for q in self.store.all(asking, caller):
+                key = f"{prefix}{q['id']}" if prefix else q["id"]
+                if task := self.asked.get(key):
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    self.asked.pop(key, None)
+            self.store.run(
+                f"UPDATE {table} SET status = 'failed', error = 'interrupted'"  # noqa: S608
+                " WHERE caller = ? AND status = 'pending'",
+                caller,
+            )
         return stopped
+
+    async def ask_project(
+        self, project: str, question: str, caller: str, wait: float
+    ) -> dict[str, Any]:
+        """R-90: one answer from all the finished researches of a project. Not ready after `wait`
+        seconds: status pending; the same question asked again gives the same answer, never paid
+        for twice, as long as no other research has ended."""
+        name = projects.known_name(self.store, project)
+        rows = projects.researches(self.store, name, done=True)
+        if not rows:
+            raise ScoutError("no_finished_research", name, 409)
+        confidential = any(  # R-91: whatever their state
+            r["params"].get("confidential") for r in projects.researches(self.store, name)
+        )
+        self.s.models("writing", "", confidential)  # refused now rather than later
+        row_id: int | None = self.store.value(
+            "SELECT id FROM project_questions WHERE project = ? AND question = ?"
+            " AND status <> 'failed' AND at >= ? ORDER BY id DESC LIMIT 1",
+            name, question, max(r["finished_at"] or 0 for r in rows),
+        )  # fmt: skip
+        if row_id is None:
+            row_id = self.store.run(
+                "INSERT INTO project_questions (project, at, caller, question) VALUES (?, ?, ?, ?)",
+                name, now(), caller, question,
+            ).lastrowid or 0  # fmt: skip
+            job = self._answer_project(row_id, name, rows, question, caller, confidential)
+            self.asked[f"p{row_id}"] = asyncio.create_task(job)
+        if task := self.asked.get(f"p{row_id}"):
+            await asyncio.wait({task}, timeout=wait)
+        row = self.store.one("SELECT * FROM project_questions WHERE id = ?", row_id)
+        if row is None:  # a research of the project was deleted meanwhile
+            raise ScoutError("interrupted", status=409)
+        if row["status"] == "failed":
+            raise ScoutError(row["error"], status=409)
+        return projects.question(row)
+
+    async def _answer_project(
+        self, row_id: int, project: str, rows: list[dict[str, Any]], question: str, caller: str,
+        confidential: bool,
+    ) -> None:  # fmt: skip
+        start = self.store.value("SELECT coalesce(max(id), 0) FROM calls")
+        own = Limit(
+            "budget_research",
+            lambda: self.store.settings()["research_cap_eur"],
+            lambda: self.store.value(
+                "SELECT coalesce(sum(cost_eur), 0) FROM calls WHERE id > ? AND step = 'project'"
+                " AND project = ? AND caller = ?", start, project, caller,
+            ),
+        )  # fmt: skip
+        budget = Budget([own, *self.s.shared_limits(caller, project)])
+        tag = prompts.new_tag()
+        try:
+            seen = projects.material(self.store, rows, question)
+            # Known from the start: deleting one of these researches forgets the answer too.
+            self.store.run(
+                "UPDATE project_questions SET researches = ?, left_out = ? WHERE id = ?",
+                json.dumps(seen["used"]), seen["left_out"], row_id,
+            )  # fmt: skip
+            text = projects.prompt(
+                question, project, seen["text"], seen["left_out"], self.store.language(), tag
+            )
+            answer = await self.s.ask(
+                "project", prompts.system(tag), text, prompts.PROJECT_SCHEMA,
+                MAX_TOKENS["project"], budget.hold, None, caller, "", confidential, project,
+            )  # fmt: skip
+            known = set(seen["sources"])
+            clean = fix_citations(answer["answer"], known)
+            against = [fix_citations(x, known) for x in answer["contradictions"] if x.strip()]
+            cited = {int(n) for n in projects.CITED.findall("\n".join([clean, *against]))}
+            sources = [s for n, s in sorted(seen["sources"].items()) if n in cited]
+            self.store.run(
+                "UPDATE project_questions SET status = 'done', answer = ?, contradictions = ?,"
+                " enough = ?, sources = ? WHERE id = ?",
+                clean, json.dumps(against, ensure_ascii=False),
+                int(answer["enough"] and bool(cited)),  # nothing cited: nothing proven
+                json.dumps(sources, ensure_ascii=False), row_id,
+            )  # fmt: skip
+        except Exception as e:
+            code = e.code if isinstance(e, ScoutError) else "internal"
+            log.warning("question on a project: %s", e if code != "internal" else type(e))
+            self.store.run(
+                "UPDATE project_questions SET status = 'failed', error = ? WHERE id = ?",
+                code, row_id,
+            )  # fmt: skip
+        finally:
+            self.asked.pop(f"p{row_id}", None)
 
     def resume(
         self, research_id: str, max_cost_eur: float | None, change_cap: bool, person: bool
@@ -366,7 +459,7 @@ class Runner:
             ):  # fmt: skip
                 raise ScoutError("cap_unchanged", cut["code"], 409)
         # Only what this attempt may solve disappears.
-        solved = [*INCOMPLETE, "analysis_failed", "resume_failed"]
+        solved = [*INCOMPLETE, "analysis_failed", "resume_failed", "report_without_ai"]
         if stage == "search":
             solved.append("engine_failed")
         warnings = [w for w in r["warnings"] if not w["code"].startswith(tuple(solved))]
@@ -389,7 +482,7 @@ class Runner:
             stage = "read"
         self.store.update(
             research_id, status="queued", stage=stage, params=params, warnings=warnings,
-            finish_early=None, error=None, error_detail="", finished_at=None,
+            finish_early=None, error=None, error_detail="", finished_at=None, stop_reason=None,
         )  # fmt: skip
         self.store.event(research_id, "resumed")
         self.wake()

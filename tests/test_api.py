@@ -216,8 +216,32 @@ async def test_mcp(h: Harness) -> None:
             _, text = await tool("start_research", query="Widget X200", profile="best_price")
             rid = json.loads(text)["id"]
             await h.wait(rid)
+            h.store.update(rid, project="Workshop")
+            _, text = await tool("get_project", project="workshop")
+            assert json.loads(text)["researches"][0]["id"] == rid
+            _, text = await tool("ask_project", project="Workshop", question="Which shop?")
+            assert json.loads(text)["sources"][0]["in"][0]["research_id"] == rid
+            _, text = await tool(
+                "get_records", project="Workshop", query="cheap", since="2026-01-01"
+            )
+            assert json.loads(text)["records"][0]["research_id"] == rid
+            _, text = await tool("get_records", research_id=rid, limit=1)
+            assert len(json.loads(text)["records"]) == 1
+            for wrong in (
+                {},
+                {"research_id": rid, "project": "x"},
+                {"research_id": rid, "query": "x"},
+            ):
+                assert (await tool("get_records", **wrong))[0]
+            error, text = await tool("get_project", project="none")
+            assert error and "unknown_project" in text and "Workshop" in text
+            error, text = await tool(
+                "start_research", query="Widget", profile="best_price", max_cost_eur=0.01
+            )
+            assert error and "cap_too_low" in text and "nothing was spent" in text
             _, text = await tool("get_research", research_id=rid, wait_seconds=5)
             assert json.loads(text)["status"] == "completed"
+            assert json.loads(text)["stop_reason"] == "passes"
             _, text = await tool("get_report", research_id=rid)
             assert "Cheap shop" in text
             assert h.store.research(rid)["caller"] == "agent"

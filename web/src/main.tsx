@@ -20,6 +20,7 @@ import { HomePage } from "./pages/home";
 import { Layout } from "./pages/layout";
 import { ProfileEditPage, ProfileNewPage } from "./pages/profile-edit";
 import { ProfilesPage } from "./pages/profiles";
+import { ProjectPage } from "./pages/project";
 import { ResearchPage } from "./pages/research";
 import { ResearchesPage } from "./pages/researches";
 import { SpendingPage } from "./pages/spending";
@@ -67,6 +68,15 @@ const research = createRoute({
   path: "/researches/$researchId",
   component: ResearchPage,
 });
+const project = createRoute({
+  getParentRoute: () => root,
+  path: "/project",
+  // A label may hold any character: in the parameters, not in the path.
+  validateSearch: (s: Record<string, unknown>): { name: string } => ({
+    name: String(s.name ?? ""),
+  }),
+  component: ProjectPage,
+});
 const profiles = createRoute({
   getParentRoute: () => root,
   path: "/profiles",
@@ -103,6 +113,7 @@ const router = createRouter({
     home,
     researches,
     research,
+    project,
     watches,
     profiles,
     profileNew,

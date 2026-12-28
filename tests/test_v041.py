@@ -152,7 +152,7 @@ async def test_r25_a_warning_says_why(h: Harness, step: str, code: str) -> None:
     warning = next(w for w in r["warnings"] if w["code"] == code)
     assert warning["error"] == "llm_bad_answer" and "no JSON" in warning["detail"]
     text = (await h.http.get(f"/api/researches/{r['id']}/report")).text
-    assert "(llm_bad_answer)" in text
+    assert "(réponse de l'IA inutilisable)" in text
 
 
 async def test_r25_an_older_warning_without_a_reason_stays_readable(h: Harness) -> None:

@@ -21,7 +21,11 @@ R-45  A page that refuses to be read is replaced by the lines the search engine 
 R-46  A site that refused three readings in a row is not tried again for 30 days, unless the
       requester gave the address.
 R-47  A link followed was really in the page that gave it; Browserless never opens it.
+R-48  An address that belongs to a search engine is replaced by the one of the page it leads to. If
+      it cannot be found, the source is marked « hidden ».
 R-34  A research is « partial » when it ended before its plan (cap, stop asked, failures).
+R-83  It keeps why no other pass was made: all of them done, enough, nothing new, no new query, a
+      cap, the maximum duration, or a stop asked.
 """
 
 import re

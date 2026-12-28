@@ -35,6 +35,7 @@ TYPE_OF: dict[str, CallType] = {
     "read": "reading",
     "report": "writing",
     "follow": "writing",
+    "project": "writing",
     "verify": "checking",
 }
 DOWN = {"llm_unreachable", "llm_certificate", "llm_timeout", "llm_busy", "llm_error"}

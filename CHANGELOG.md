@@ -2,6 +2,24 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.5.0] - 2026-12-28
+### Added
+- Whole projects. MCP: `get_project` (state, cost and quality of each research, totals), `ask_project` (one answer from all the finished researches, each source with its research, contradictions told), `get_records` with `project` (all the data, filtered by words, profile and date). A page read by several researches counts as one source.
+- Page of a project in the interface: totals, researches, questions.
+- Why a research stopped: all the passes made, elements judged sufficient, nothing new, no new query, cap, maximum duration or stop asked. In `get_research`, the reports and the page of the research.
+- A cap too low to end with a report is refused before any spending, with the least it takes.
+- The real address of the pages is kept, no longer the one of the search engine (Google, Bing, DuckDuckGo, Yahoo). When it cannot be found, the source says so.
+
+### Changed
+- A small cap sets aside a brief report instead of a long one: more researches fit.
+- What a provider bills beyond the worst case expected is taken into account for its next calls.
+- The choice of the pages has more room for models that think, and is made again by halves when the model refuses or fails.
+
+### Fixed
+- A research that reached its cap could end without any report. The program now writes one from the facts of the sources, without AI, and says so.
+- The warnings about the choice of the pages and about search engines give their exact reason, in clear words in the reports.
+- Results of Google through SearXNG were lost since Google changed its addresses in December 2026.
+
 ## [0.4.2] - 2026-12-28
 ### Changed
 - Engines: « Ready » is shown only once the service has answered with its present settings, by a test or in a research. Before: « To test ». After an error: « Failing », with the reason. It informs only: a failing service is still tried.

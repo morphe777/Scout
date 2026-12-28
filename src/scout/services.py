@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 
@@ -14,7 +15,7 @@ from scout.domain.budget import Budget, Hold, Limit, effective_cap
 from scout.domain.calls import BASE, TYPE_OF, CallType, is_down
 from scout.domain.clock import absolute, now
 from scout.domain.errors import EngineError, LLMError, ScoutError
-from scout.domain.urls import domain_of
+from scout.domain.urls import asks_robot, domain_of, is_web, redirect_target
 from scout.engines.base import Hit, Pace, Query, Service
 from scout.engines.registry import ENGINES, INTERNAL
 from scout.llm import LLM, Model, Usage
@@ -25,7 +26,9 @@ from scout.reader import Page, Reader
 from scout.store import Store
 
 BACKUP_S = 300  # the backup serves so long before the first model is tried again
-PARTIAL = {"read", "group", "verify"}  # R-24: a part of these is worth having
+PARTIAL = {"select", "read", "group", "verify"}  # R-24: a part of these is worth having
+SEEN_CALLS = 30  # R-08
+MAX_EXCESS = 5.0  # one odd bill must not close the app
 UNREADABLE = 3  # refusals in a row
 UNREADABLE_DAYS = 30
 UI = "admin"  # the person, in the interface
@@ -52,6 +55,7 @@ class Services:
         self.notifier = Notifier(store, self.client)
         self.rates = Rates(store, self.client)
         self._gates: dict[tuple[int, int], asyncio.Semaphore] = {}
+        self.follow_after = 0.0
         self.down: dict[tuple[str, str], float] = {}  # provider and model -> until when
 
     async def close(self) -> None:
@@ -108,6 +112,16 @@ class Services:
         )  # fmt: skip
 
     # ---- caps ----
+
+    def excess(self, model: Model, step: str) -> float:
+        """R-08: the most that its last calls went over their worst case; 1 when they did not."""
+        ratio = self.store.value(
+            "SELECT max(cost_usd / worst_usd) FROM (SELECT cost_usd, worst_usd FROM calls"
+            " WHERE step = ? AND model = ? AND service = ? AND worst_usd > 0 AND error IS NULL"
+            " ORDER BY id DESC LIMIT ?)",
+            step, model.model, model.provider, SEEN_CALLS,
+        )  # fmt: skip
+        return min(MAX_EXCESS, max(1.0, float(ratio or 1)))
 
     def shared_limits(self, caller: str, project: str = "") -> list[Limit]:
         """R-01: the month of the app, of the token and of the project."""
@@ -171,7 +185,10 @@ class Services:
         caller: str = UI,
         profile_id: str = "",
         confidential: bool = False,
+        project: str = "",
     ) -> Any:
+        """project: who pays when the call serves no research in particular."""
+        payer = {"project": project} if project else {}
         models = self.models(TYPE_OF[step], profile_id, confidential)
 
         def recorder(model: Model) -> Callable[[Usage], None]:
@@ -181,7 +198,7 @@ class Services:
                     service=model.provider, model=model.model, step=step,
                     input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
                     cost_usd=usage.cost_usd, usd_eur=model.rate, ms=usage.ms, error=usage.error,
-                    estimated=int(usage.estimated),
+                    estimated=int(usage.estimated), worst_usd=usage.worst_usd, **payer,
                 )  # fmt: skip
 
             return record
@@ -191,7 +208,7 @@ class Services:
                 return await self.llm.ask(
                     model, system, user, schema, max_tokens, recorder(model), guard,
                     2 if following else 4,  # no need to insist when another one is ready
-                    step in PARTIAL,
+                    step in PARTIAL, self.excess(model, step),
                 )  # fmt: skip
             except LLMError as e:
                 if following is None or not is_down(e):
@@ -227,7 +244,6 @@ class Services:
                 hits = await engine.search(service, query)
                 for h in hits:
                     h.published = absolute(h.published)
-                return hits
             except EngineError as e:
                 error = str(e)
                 raise
@@ -241,6 +257,51 @@ class Services:
                     service=engine_id, cost_usd=0 if error else price, usd_eur=rate,
                     ms=int((time.monotonic() - started) * 1000), error=error,
                 )  # fmt: skip
+        await self.resolve(hits)
+        return hits
+
+    # ---- addresses of the engines ----
+
+    async def resolve(self, hits: list[Hit]) -> None:
+        """R-48: the address of the page itself, never the one through which an engine sends to it.
+        What cannot be found is marked."""
+        gate = asyncio.Semaphore(4)
+
+        async def one(h: Hit) -> None:
+            async with gate:
+                final = await self.final_address(h.url)
+            h.url, h.hidden = final or h.url, not final
+
+        await asyncio.gather(*(one(h) for h in hits if redirect_target(h.url) is not None))
+
+    async def final_address(self, url: str) -> str:
+        """The page behind an address of a search engine; empty if the engine does not say it."""
+        for _ in range(4):
+            target = redirect_target(url)
+            if target is None:
+                return url
+            url = target or await self._location(url)
+            if not url:
+                return ""
+        return ""
+
+    async def _location(self, url: str) -> str:
+        """Where this address sends, without going there. R-06: public addresses only."""
+        if self.follow_after > now():
+            return ""
+        try:
+            async with (
+                asyncio.timeout(8),
+                self.web.stream("GET", url, follow_redirects=False) as response,
+            ):
+                to = urljoin(url, response.headers.get("location") or "")
+                if response.status_code == 429 or asks_robot(to):
+                    self.follow_after = now() + 600  # it wants a person: leave it in peace
+                    return ""
+                found = response.is_redirect and is_web(to) and to != url and len(to) <= 2000
+                return to if found else ""
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, UnicodeError, ValueError):
+            return ""
 
     async def read(self, url: str, max_days: int | None = None, browser: bool = True) -> Page:
         """From the cache if the page was read recently (max_days = 0: always read again).

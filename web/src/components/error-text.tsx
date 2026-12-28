@@ -1,4 +1,5 @@
 import { ApiError } from "@/api";
+import { euros } from "@/format";
 import { type Key, useI18n } from "@/i18n";
 
 // Their detail is an identifier that says nothing more to a person.
@@ -9,14 +10,17 @@ const QUIET = new Set([
   "unknown_profile",
   "not_confidential",
   "provider_used",
+  "unknown_project",
+  "no_finished_research",
 ]);
 
 export function useErrorText() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   return (e: unknown): string => {
     if (e instanceof ApiError) {
       const key = `error.${e.code}` as Key;
       if (e.code === "too_many_attempts") return t(key, { s: e.retryAfter ?? 60 });
+      if (e.code === "cap_too_low") return t(key, { cost: euros(lang, Number(e.info)) });
       const text = t(key);
       if (text === key)
         return t("error.generic", { code: [e.code, e.info].filter(Boolean).join(" · ") });

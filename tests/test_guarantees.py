@@ -30,25 +30,32 @@ async def post(c: httpx.AsyncClient, path: str, **body: Any) -> httpx.Response:
 async def test_r04_a_token_cannot_raise_a_cap(h: Harness) -> None:
     _, token = h.store.create_token("agent", "write", None, None)
     async with h.client(token) as c:
-        body = {"query": "Widget X200", "profile": "best_price", "max_cost_eur": 0.001}
+        body = {"query": "Widget X200", "profile": "best_price", "max_cost_eur": 0.15}
+        h.world.usage = {"prompt_tokens": 9000, "completion_tokens": 6000}
         r = await h.wait((await post(c, "/researches", **body)).json()["id"])
+        assert r["stop_reason"] == "budget_research"
         for asked in (50, None):
-            await post(c, f"/researches/{r['id']}/resume", max_cost_eur=asked)
+            again = await post(c, f"/researches/{r['id']}/resume", max_cost_eur=asked)
+            assert again.json()["detail"] == "cap_unchanged"
             r = await h.wait(r["id"])
-            assert r["params"]["max_cost_eur"] == 0.001 and r["error"] == "budget_research"
-    await post(h.http, f"/researches/{r['id']}/resume")
-    assert (await h.wait(r["id"]))["params"]["max_cost_eur"] == 0.001
+            assert r["params"]["max_cost_eur"] == 0.15 and h.store.spent(r["id"]) <= 0.15
     await post(h.http, f"/researches/{r['id']}/resume", max_cost_eur=1)
     assert (await h.wait(r["id"]))["status"] == "completed"
 
 
-@pytest.mark.parametrize("cap", [0.06, 0.08, 0.1, 0.12, 0.15, 0.2])
+@pytest.mark.parametrize("cap", [0.06, 0.1, 0.15, 0.17, 0.18, 0.2, 0.25])
 async def test_r03_a_capped_research_ends_with_a_report(h: Harness, cap: float) -> None:
-    """Whatever the cap: either nothing was read, or there is a report. Never over the cap."""
+    """Whatever the cap: refused before any spending, or there is a report. Never over the cap."""
     h.world.usage = {"prompt_tokens": 6000, "completion_tokens": 3000}
-    r = await h.research(profile="market", max_cost_eur=cap, context="x" * 15000)
+    body = {"query": "Widget X200", "profile": "market", "context": "x" * 15000}
+    asked = await post(h.http, "/researches", **body, max_cost_eur=cap)
+    if asked.status_code == 409:
+        assert asked.json()["detail"] == "cap_too_low" and h.world.calls == []
+        assert float(asked.json()["info"]) > cap
+        return
+    r = await h.wait(asked.json()["id"])
     assert h.store.spent(r["id"]) <= cap
-    assert r["report"] or h.store.spent(r["id"]) < 0.02, (r["status"], r["error"])
+    assert r["report"], (r["status"], r["error"])
 
 
 async def test_r05b_reserves_count_for_parallel_researches(h: Harness) -> None:

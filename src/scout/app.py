@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, time
+from datetime import date, datetime, time
 from time import strftime
 from typing import Annotated, Any, Literal
 
@@ -29,7 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from scout import __version__, auth, export, views
+from scout import __version__, auth, export, projects, views
 from scout.access import ACCESS, PUBLIC, allowed
 from scout.config import Settings
 from scout.db import check_data_dir, migrate, open_database, transaction
@@ -146,6 +146,10 @@ class QuestionIn(Body):
     question: str = Field(min_length=3, max_length=2000)
     # Seconds to wait for the answer; then status = pending and it comes with the research.
     wait: int = Field(default=MAX_WAIT_S, ge=0, le=MAX_WAIT_S)
+
+
+class ProjectQuestionIn(QuestionIn):
+    project: str = Field(min_length=1, max_length=60)
 
 
 class SearchIn(Body):
@@ -483,15 +487,43 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         out.update({k: out[k].strip() for k in ("query", "context", "project")})
         return {**out, "profile": body.profile or None}
 
+    # A label may hold any character: it is a parameter, never a part of the address.
+
     @api.get("/projects")
-    async def projects() -> list[str]:
+    async def project_labels() -> list[str]:
         """The labels already used."""
-        rows = store.all(
-            "SELECT name FROM (SELECT project AS name, created_at AS at FROM researches"
-            " UNION ALL SELECT project, created_at FROM tokens UNION ALL SELECT name, 0 FROM projects)"
-            " WHERE name <> '' GROUP BY 1 ORDER BY max(at) DESC"
-        )
-        return [r["name"] for r in rows]
+        return projects.labels(store)
+
+    @api.get("/projects/detail")
+    async def project_detail(name: str) -> dict[str, Any]:
+        """Its researches, its totals and the questions asked. No call to a model."""
+        return projects.overview(store, name)
+
+    @api.get("/projects/records")
+    async def project_records(
+        name: str,
+        q: str = "",
+        profile: str = "",
+        since: date | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        """The data of all its finished researches, a part at a time."""
+        data = projects.records(store, name, q, profile, since)
+        keys = ("research_id", "research_title", "profile_id", "page", "also_in")
+        return {
+            "total": len(data["rows"]),
+            "sources_total": data["sources"],
+            "offset": offset,
+            "records": [
+                {**{k: x[k] for k in keys}, **record(x)}
+                for x in data["rows"][offset : offset + limit]
+            ],
+        }
+
+    @api.post("/projects/questions")
+    async def ask_project(body: ProjectQuestionIn, who: Who, runner: Queue) -> dict[str, Any]:
+        return await runner.ask_project(body.project, body.question.strip(), who.name, body.wait)
 
     @api.put("/projects")
     async def save_project(body: ProjectIn) -> dict[str, bool]:

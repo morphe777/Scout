@@ -37,6 +37,17 @@ async def seed(h: Harness) -> None:
     await h.research(query="Where to buy the Widget X200 at the best price?", context="New only.")
     await h.research(query="Widget X500", max_cost_eur=0.12, project="Workshop")
     await h.research(profile="pain_points", query="What frustrates craftsmen with stock tools?")
+    await h.research(
+        profile="pain_points", query="What do craftsmen say of the X200?", project="Workshop"
+    )
+    h.world.project_answer["contradictions"] = [
+        "One shop says 479 € [1], another one 499,90 € [2]."
+    ]
+    ask = {
+        "project": "Workshop",
+        "question": "Which shop is the cheapest, and what do its buyers say?",
+    }
+    await h.http.post("/api/projects/questions", json=ask)
     h.world.enough, h.world.bad_citation = True, True
     await h.research(profile="market", query="Which tools compete with the Widget X200?")
     h.world.search_fails, h.world.serper_status = True, 401

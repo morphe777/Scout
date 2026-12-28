@@ -65,6 +65,7 @@ class Usage:
     ms: int
     error: str | None = None
     estimated: bool = False
+    worst_usd: float | None = None  # R-08: what was expected at most
 
 
 def obj(**properties: Any) -> dict[str, Any]:
@@ -176,6 +177,7 @@ class LLM:
         guard: Callable[[float], AbstractContextManager[None]] = lambda worst: nullcontext(),
         tries: int = 4,
         partial: bool = False,  # R-24: a part of the items is enough
+        excess: float = 1.0,  # R-08: by how much this provider goes over the worst case
     ) -> Any:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         error = ""
@@ -199,7 +201,7 @@ class LLM:
                 ]
             async with model.gate:
                 text, finish = await self._post(
-                    model, messages, schema, max_tokens, record, guard, tries
+                    model, messages, schema, max_tokens, record, guard, tries, excess
                 )
             value = None
             try:
@@ -227,6 +229,7 @@ class LLM:
         record: Callable[[Usage], None],
         guard: Callable[[float], AbstractContextManager[None]],
         tries: int,
+        excess: float,
     ) -> tuple[str, str]:
         strict = True
         limit_key = "max_tokens"
@@ -257,7 +260,9 @@ class LLM:
             code, detail = "llm_unreachable", ""
             billed = True  # when in doubt
             try:
-                with guard(worst * model.rate):  # R-02: before every request, retries included
+                with guard(
+                    worst * excess * model.rate
+                ):  # R-02: before every request, retries included
                     response = await self.client.post(
                         f"{model.base_url.rstrip('/')}/chat/completions",
                         json=body,
@@ -285,7 +290,7 @@ class LLM:
                 data = data if isinstance(data, dict) else {}
                 failure = data.get("error")
                 if response.status_code < 400 and not failure and data.get("choices"):
-                    return self._answer(model, data, ms, record, size)
+                    return self._answer(model, data, ms, record, size, worst)
                 failure = failure if isinstance(failure, dict) else {"message": failure or ""}
                 status = failure.get("code") if response.status_code < 400 else response.status_code
                 detail = f"HTTP {status}: {str(failure.get('message') or '')[:200]}"
@@ -340,6 +345,7 @@ class LLM:
         ms: int,
         record: Callable[[Usage], None],
         size: int,
+        worst: float,
     ) -> tuple[str, str]:
         choice = data["choices"][0]
         message = choice.get("message") or {}
@@ -363,7 +369,7 @@ class LLM:
             # « 0 » for a model that has a price: no cap could be kept with it.
             estimated = True
         error = "llm_declined" if declined else None
-        record(Usage(tokens_in, tokens_out, cost, ms, error, estimated))
+        record(Usage(tokens_in, tokens_out, cost, ms, error, estimated, worst))
         log.info(
             "model=%s ms=%d in=%d out=%d usd=%.5f", model.model, ms, tokens_in, tokens_out, cost
         )

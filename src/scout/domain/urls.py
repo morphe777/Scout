@@ -1,7 +1,9 @@
 """Addresses: one key per page, domains, and what must never be fetched."""
 
+import base64
 import ipaddress
 import re
+from contextlib import suppress
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 _TRACKING = re.compile(
@@ -39,6 +41,45 @@ def is_web(url: str) -> bool:
     except ValueError:
         return False
     return p.scheme in ("http", "https") and bool(p.hostname) and not p.username
+
+
+_GOOGLE = re.compile(r"google\.(com|[a-z]{2,3})(\.[a-z]{2})?")
+
+
+def redirect_target(url: str) -> str | None:
+    """R-48. None: an ordinary address. Otherwise it belongs to an engine and sends elsewhere: the
+    address written in it, or empty when only the engine knows it."""
+    try:
+        p = urlsplit(url)
+        host, path = domain_of(url), p.path
+        query = dict(parse_qsl(p.query))
+    except ValueError:
+        return None
+    found = ""
+    if _GOOGLE.fullmatch(host) and path in ("/url", "/goto", "/aclk"):
+        found = next((query[k] for k in ("url", "q", "adurl") if is_web(query.get(k, ""))), "")
+    elif host == "bing.com" and path.startswith(("/ck/", "/aclick")):
+        code = query.get("u", "")
+        with suppress(ValueError):
+            found = base64.urlsafe_b64decode(code[2:] + "=" * (-len(code[2:]) % 4)).decode()
+    elif host == "duckduckgo.com" and path.startswith("/l/"):
+        found = query.get("uddg", "")
+    elif host.endswith("search.yahoo.com") and (m := re.search(r"/RU=([^/]+)", path)):
+        found = unquote(m[1])
+    elif not (
+        (host == "news.google.com" and re.match(r"/(rss/)?(articles|read)/", path))
+        or (host == "vertexaisearch.cloud.google.com" and "redirect" in path)
+    ):
+        return None
+    return found if is_web(found) else ""
+
+
+def asks_robot(url: str) -> bool:
+    """The engine wants a person: a page to agree to, or a test for robots."""
+    host = domain_of(url)
+    return host.startswith("consent.") or (
+        bool(_GOOGLE.fullmatch(host)) and urlsplit(url).path.startswith("/sorry")
+    )
 
 
 def in_domains(url: str, domains: list[str]) -> bool:

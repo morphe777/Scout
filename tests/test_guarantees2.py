@@ -117,7 +117,9 @@ async def test_r05_a_cap_lowered_holds_at_once(h: Harness) -> None:
     h.world.on_llm = lower
     r = await h.research()
     kinds = [s for s, _ in h.world.prompts]
-    assert r["error"] == "budget_month" and "report" not in kinds and "gaps" not in kinds
+    assert "report" not in kinds and "gaps" not in kinds
+    # R-03: what was read is told all the same, without another call.
+    assert r["status"] == "partial" and r["stop_reason"] == "budget_month" and r["report"]
 
 
 async def test_r51_revoked_stops_its_researches(h: Harness) -> None:
@@ -175,11 +177,14 @@ async def test_r03_a_report_too_long_for_the_money_left_is_made_brief(h: Harness
         seen.append(h.world.last_llm["max_tokens"])
         if len(seen) > 1:
             return None
-        return answer({"answer": "too lo"}, "length", completion_tokens=70000)
+        # Room left after this answer: enough for a brief report, not for one twice as long.
+        rid = h.store.value("SELECT id FROM researches")
+        h.store.save_settings({"research_cap_eur": h.store.spent(rid) + 0.015 + 0.02})
+        return answer({"answer": "too lo"}, "length", completion_tokens=14000)
 
     h.world.refuse = cut
-    r = await h.research(max_cost_eur=0.1)
-    assert r["report"] and h.store.spent(r["id"]) <= 0.1
+    r = await h.research(max_cost_eur=0.12)
+    assert r["report"] and h.store.spent(r["id"]) <= 0.12
     assert seen[0] == 14000 and seen[1] < 14000
 
 

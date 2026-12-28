@@ -86,6 +86,8 @@ export type Summary = {
   caller: string;
   status: Status;
   stage: Stage;
+  // Why no other pass was made. Null: not over, or not known.
+  stop_reason: string | null;
   depth: Depth;
   // Only the trusted AI providers were used.
   confidential: boolean;
@@ -139,6 +141,7 @@ export type Method = {
   queries: number;
   widened: number;
   passes: number;
+  planned: number;
   found: number;
   read: number;
   used: number;
@@ -274,11 +277,67 @@ export type Source = {
   trust_reason: string | null;
   kind: string | null;
   bias: string[];
-  flags: ("old" | "retracted" | "unreadable")[];
+  flags: ("old" | "retracted" | "unreadable" | "hidden")[];
   facts: { text: string; quote: string }[];
   answers: number[];
   copy_of: number | null;
   extract: string | null;
+};
+export type ProjectResearch = Pick<
+  Summary,
+  | "id"
+  | "title"
+  | "profile_id"
+  | "profile_name"
+  | "depth"
+  | "status"
+  | "error"
+  | "stop_reason"
+  | "confidential"
+  | "created_at"
+  | "finished_at"
+  | "active_s"
+  | "cost_eur"
+  | "cost_usd"
+> & { pages_opened: number; pages_failed: number; sources_used: number; warnings: Warning[] };
+export type ProjectQuestion = {
+  id: number;
+  at: string;
+  question: string;
+  status: "pending" | "done" | "failed";
+  answer: string;
+  contradictions: string[];
+  enough: boolean;
+  // One number for a page, and every research that read it.
+  sources: {
+    n: number;
+    url: string;
+    title: string;
+    in: { research_id: string; research_title: string; source: number }[];
+  }[];
+  researches: string[];
+  researches_left_out: number;
+  error: string | null;
+};
+export type Project = {
+  project: string;
+  totals: {
+    researches: number;
+    active_s: number;
+    cost_eur: number;
+    cost_usd: number | null;
+    pages_opened: number;
+    pages_failed: number;
+    sources_used: number;
+    distinct_sources: number;
+    distinct_sites: number;
+    other_cost_eur: number;
+    other_cost_usd: number | null;
+  };
+  month_spent_eur: number;
+  month_cap_eur: number | null;
+  researches: ProjectResearch[];
+  questions: ProjectQuestion[];
 };
 export type FieldType = "text" | "number" | "price" | "rating" | "date" | "quote";
 export type FieldSpec = {

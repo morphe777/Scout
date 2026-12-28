@@ -14,6 +14,13 @@ def _text(value: Any) -> str:
     return html.unescape(str(value or "")).strip()
 
 
+def _whole(url: str) -> str:
+    """R-48: since December 2026 Google gives its results as « /url?... », which SearXNG makes into
+    an address without a site."""
+    cut = re.match(r"(?:https?://)?(/(?:url|goto)\?.+)", url)
+    return f"https://www.google.com{cut[1]}" if cut else url
+
+
 class SearXNG(Engine):
     id = "searxng"
     connector = "searxng"
@@ -39,7 +46,7 @@ class SearXNG(Engine):
             raise EngineError("engine_busy", f"no answer from {names}")
         hits = [
             Hit(
-                r["url"],
+                _whole(r["url"]),
                 _text(r.get("title")),
                 _text(r.get("content")),
                 published=r.get("publishedDate"),

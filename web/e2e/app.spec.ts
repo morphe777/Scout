@@ -173,17 +173,36 @@ test.describe
       await page.getByRole("switch", { name: /^(Illimité|Plafond général)/ }).click();
       await page.getByLabel("Plafond de cette recherche", { exact: true }).fill("0,0001");
       await page.getByRole("button", { name: "Lancer la recherche" }).click();
-      await expect(page.getByText("Échec")).toBeVisible();
-      await page.getByRole("button", { name: "Reprendre" }).click();
-      const dialog = page.getByRole("dialog");
-      await dialog.getByLabel("Plafond de cette recherche", { exact: true }).fill("1");
-      await dialog.getByRole("button", { name: "Reprendre" }).click();
+      // Refused before any spending, with the least it takes.
+      await expect(page.getByRole("alert")).toContainText(/il faut au moins \d+,\d+\s€/);
+      await page.getByLabel("Plafond de cette recherche", { exact: true }).fill("5");
+      await page.getByRole("button", { name: "Lancer la recherche" }).click();
+      await expect(page).toHaveURL(/\/researches\/\w+/);
       await expect(page.getByText("Terminée")).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText(/^Fin de la collecte au passage \d sur \d/)).toBeVisible();
       await page.goto("/researches");
       await page
         .getByLabel("Projet", { exact: true })
         .selectOption({ label: `Atelier ${info.project.name}` });
       await expect(page.getByText("1 sur 1")).toBeVisible();
+
+      // The whole project: its totals, a question, and the research behind a source.
+      await page.getByRole("link", { name: "Voir le projet" }).click();
+      await expect(
+        page.getByRole("heading", { name: `Atelier ${info.project.name}` }),
+      ).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Recherches (1)" })).toBeVisible();
+      await page.getByLabel("Ta question").fill("Which shop is the cheapest?");
+      await page.getByRole("button", { name: "Demander" }).click();
+      await expect(page.getByText("Both say so")).toBeVisible();
+      await page.getByRole("button", { name: "Voir la source 1", exact: true }).click();
+      expect(await noOverflow(page)).toBe(true);
+      await page
+        .getByRole("listitem")
+        .getByRole("link", { name: "Best offer for the Widget X200" })
+        .first()
+        .click();
+      await expect(page.getByRole("tab", { name: "Rapport" })).toBeVisible();
     });
 
     test("a watch: created, run, paused, deleted", async ({ page }, info) => {

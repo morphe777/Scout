@@ -9,7 +9,7 @@ from scout import prompts
 from scout.domain.profile import RecordSpec
 from scout.domain.urls import domain_of
 
-WORDS = {
+WORDS: dict[str, dict[str, Any]] = {
     "fr": {
         "answer": "Réponse", "findings": "Points clés", "contradictions": "Contradictions",
         "gaps": "Ce qui reste inconnu", "next": "Pour aller plus loin", "sources": "Sources",
@@ -47,6 +47,22 @@ WORDS = {
         "snippet": "extrait du moteur seulement", "old": "hors période",
         "retracted": "signalée comme rétractée", "method": "Méthode",
         "counts": "{queries} requêtes en {passes} passage(s), {found} résultats, {read} pages lues, {used} retenues ({copies} copie(s), {excerpts} extrait(s) seulement), {discarded} hors sujet, {failed} illisibles",
+        "select_failed": "Le choix des pages par l'IA a échoué ({error}) : ordre des moteurs utilisé",
+        "report_without_ai": "Rapport rédigé sans IA, faute d'argent : les faits des sources, sans synthèse",
+        "hidden": "adresse du moteur, page d'origine inconnue",
+        "stop": "Fin de la collecte au passage {pass} sur {passes} : {reason}",
+        "reasons": {
+            "passes": "tous les passages prévus sont faits",
+            "enough": "la relecture juge les éléments suffisants",
+            "saturated": "le dernier passage n'apportait presque rien de nouveau",
+            "no_query": "plus aucune requête nouvelle à faire",
+            "stopped_by_user": "arrêt demandé",
+            "stopped_too_long": "durée maximale atteinte",
+            "budget_research": "plafond de la recherche atteint",
+            "budget_month": "plafond du mois atteint",
+            "budget_token": "plafond du jeton atteint",
+            "budget_project": "plafond du projet atteint",
+        },
         "independent": "source(s) indépendante(s)",
     },
     "en": {
@@ -86,7 +102,58 @@ WORDS = {
         "snippet": "search excerpt only", "old": "out of the period",
         "retracted": "marked as retracted", "method": "Method",
         "counts": "{queries} queries in {passes} pass(es), {found} results, {read} pages read, {used} kept ({copies} copies, {excerpts} excerpts only), {discarded} off topic, {failed} unreadable",
+        "select_failed": "The choice of the pages by the AI failed ({error}): order of the engines used",
+        "report_without_ai": "Report written without AI, for lack of money: the facts of the sources, no synthesis",
+        "hidden": "address of the search engine, original page unknown",
+        "stop": "Collection ended at pass {pass} of {passes}: {reason}",
+        "reasons": {
+            "passes": "every planned pass was made",
+            "enough": "the review found the elements sufficient",
+            "saturated": "the last pass brought almost nothing new",
+            "no_query": "no new query left to make",
+            "stopped_by_user": "stop asked",
+            "stopped_too_long": "maximum duration reached",
+            "budget_research": "cap of the research reached",
+            "budget_month": "cap of the month reached",
+            "budget_token": "cap of the token reached",
+            "budget_project": "cap of the project reached",
+        },
         "independent": "independent source(s)",
+    },
+}  # fmt: skip
+# The codes that a warning gives as its cause. The others are shown as they are.
+CAUSES = {
+    "fr": {
+        "engine_closed": "connexion refusée : service éteint, mauvais port ou pare-feu",
+        "engine_dns": "adresse introuvable", "engine_timeout": "pas de réponse à temps",
+        "engine_certificate": "certificat refusé", "engine_refused": "clé ou accès refusé",
+        "engine_busy": "service occupé", "engine_unreachable": "service injoignable",
+        "engine_unexpected": "un autre service répond à cette adresse",
+        "engine_error": "erreur du service", "engine_off": "moteur débranché",
+        "llm_error": "erreur du fournisseur d'IA", "llm_timeout": "IA trop lente",
+        "llm_busy": "fournisseur d'IA occupé", "llm_unreachable": "fournisseur d'IA injoignable",
+        "llm_bad_answer": "réponse de l'IA inutilisable", "llm_declined": "l'IA a refusé de répondre",
+        "llm_rejected": "demande refusée par le fournisseur d'IA",
+        "llm_certificate": "certificat du fournisseur d'IA refusé",
+        "budget_research": "plafond de la recherche atteint", "budget_month": "plafond du mois atteint",
+        "budget_token": "plafond du jeton atteint", "budget_project": "plafond du projet atteint",
+        "cancelled": "annulée", "nothing_found": "rien trouvé",
+    },
+    "en": {
+        "engine_closed": "connection refused: service off, wrong port or firewall",
+        "engine_dns": "address not found", "engine_timeout": "no answer in time",
+        "engine_certificate": "certificate refused", "engine_refused": "key or access refused",
+        "engine_busy": "service busy", "engine_unreachable": "service unreachable",
+        "engine_unexpected": "another service answers at this address",
+        "engine_error": "error of the service", "engine_off": "engine not connected",
+        "llm_error": "error of the AI provider", "llm_timeout": "AI too slow",
+        "llm_busy": "AI provider busy", "llm_unreachable": "AI provider unreachable",
+        "llm_bad_answer": "unusable answer of the AI", "llm_declined": "the AI refused to answer",
+        "llm_rejected": "request refused by the AI provider",
+        "llm_certificate": "certificate of the AI provider refused",
+        "budget_research": "cap of the research reached", "budget_month": "cap of the month reached",
+        "budget_token": "cap of the token reached", "budget_project": "cap of the project reached",
+        "cancelled": "cancelled", "nothing_found": "nothing found",
     },
 }  # fmt: skip
 
@@ -95,27 +162,35 @@ def _cell(value: Any) -> str:
     return re.sub(r"\s+", " ", str("" if value is None else value)).replace("|", "\\|")
 
 
-def limits(research: dict[str, Any], w: dict[str, str]) -> list[str]:
-    """What the reader must know: what went wrong, what was assumed."""
+def limits(
+    research: dict[str, Any], w: dict[str, Any], method: dict[str, Any], lang: str
+) -> list[str]:
+    """What the reader must know: why it stopped, what went wrong, what was assumed."""
     out = []
+    if reason := w["reasons"].get(research["stop_reason"]):  # R-83
+        text = w["stop"].replace("{pass}", str(method["passes"]))
+        out.append(text.replace("{passes}", str(method["planned"])).replace("{reason}", reason))
+    causes = CAUSES.get(lang, CAUSES["en"])
     for warning in research["warnings"]:
         if text := w.get(warning["code"]):
+            if "error" in warning:
+                warning = {**warning, "error": causes.get(warning["error"], warning["error"])}
             for k, v in warning.items():
                 text = text.replace(f"{{{k}}}", ", ".join(v) if isinstance(v, list) else str(v))
             out.append(text.replace(" ({error})", ""))  # older ones have no reason
     return out + [f"{w['assumption']}: {a}" for a in research["plan"].get("assumptions", [])]
 
 
-def worth(finding: dict[str, Any], w: dict[str, str]) -> list[str]:
+def worth(finding: dict[str, Any], w: dict[str, Any]) -> list[str]:
     """The confidence, and what the check of the report found to say. Older reports have no check."""
     out = [w[finding["confidence"]]]
     out += [w[c] for c in (finding.get("check"),) if c in ("partly", "unsupported")]
     return out + ([w["only_vendors"]] if finding.get("only_vendors") else [])
 
 
-def told(source: dict[str, Any], w: dict[str, str]) -> str:
+def told(source: dict[str, Any], w: dict[str, Any]) -> str:
     out = [w[source["partial"]]] if source["partial"] else []
-    out += [w[f] for f in ("old", "retracted") if f in source["flags"]]
+    out += [w[f] for f in ("old", "retracted", "hidden") if f in source["flags"]]
     out += [f"{w['copy']} [{source['copy_of']}]"] if source["copy_of"] else []
     return "".join(f", {x}" for x in out)
 
@@ -180,7 +255,7 @@ def markdown(
     for key, label in (("contradictions", w["contradictions"]), ("gaps", w["gaps"]), ("next_steps", w["next"])):  # fmt: skip
         if report[key]:
             out += [f"## {label}", "\n".join(f"- {x}" for x in report[key])]
-    if known := limits(research, w):
+    if known := limits(research, w, method, research["params"]["language"]):
         out += [f"## {w['limits']}", "\n".join(f"- {x}" for x in known)]
     if brief:
         shown = {int(n) for n in re.findall(r"\[(\d+)\]", "\n".join(out))}

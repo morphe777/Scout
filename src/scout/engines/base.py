@@ -35,6 +35,8 @@ class Hit:
     # Free full text (PDF) of a paper whose abstract is in `content`.
     full_url: str | None = None
     retracted: bool = False
+    # R-48: the address is one of the engine, the page behind it is not known.
+    hidden: bool = False
 
 
 class Hits(list[Hit]):

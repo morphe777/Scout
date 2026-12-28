@@ -24,7 +24,6 @@ from typing import Any
 from scout import prompts
 from scout.domain import records as rec
 from scout.domain.budget import effective_cap
-from scout.domain.calls import CallType
 from scout.domain.clock import iso, now, today
 from scout.domain.errors import BudgetReached, EngineError, LLMError, ScoutError
 from scout.domain.evidence import (
@@ -51,34 +50,27 @@ from scout.domain.urls import domain_of, in_domains, is_web, page_key, site_of
 from scout.engines.base import Hit, Hits, Query
 from scout.engines.papers import paper_id
 from scout.engines.registry import ENGINES, WEB
-from scout.llm import Model, estimate_tokens
+from scout.llm import estimate_tokens
+from scout.prices import BATCH, DIGEST, LINE, MAX_TOKENS, PASSAGES, SHORT, SMALLEST, TABLE, Prices
 from scout.reader import ReadError
 from scout.services import UI, Services
 
 log = logging.getLogger("scout.pipeline")
 
 SMALL = 6000  # contents brought by an engine are read several at a time
-DIGEST = 150_000  # characters of sources given to the report
-TABLE = 40_000  # characters of collected data given to the report
-LINE = 350  # characters of one record in a prompt
-BATCH = 150  # records grouped in one call
-SMALLEST = 20_000  # characters of sources below which a report is not worth its price
-SHORT = 4500  # tokens of a brief report
 MAX_RUN_S = 5400
 # What makes a report partial.
 INCOMPLETE = ("budget", "stopped", "pages_not_analysed", "queries_failed", "pass_failed")
-MAX_TOKENS = {"route": 1000, "look": 1500, "plan": 5000, "select": 2500, "read": 8000,
-              "gaps": 5000, "group": 6000, "report": 14000, "verify": 3000, "follow": 5000}  # fmt: skip
 # One page may be the cause, or the answer too long: the pages are asked again by halves.
 SPLIT = {"llm_bad_answer", "llm_declined", "llm_rejected", "llm_refused"}
+HALVES = {*SPLIT, "llm_error"}  # the choice of the pages, once
 PER_CALL = 5  # contents read in one call
-PER_SOURCE = 1000  # characters of one source in the report, on average
 FACTS = 3
 EXCERPT = 80  # characters of a search result worth reading when the page refuses
 FIRST_LOOK = 3  # broad queries before the plan
 SEEDS = 6  # papers whose citations are followed
 PAGE_LINKS = 25  # shown to the reader
-PASSAGES = 45_000  # characters given to the model that checks the report
+KEY_FACTS = 8  # of a report written without AI
 
 
 def split_site(text: str) -> tuple[str, str]:
@@ -108,7 +100,6 @@ class NeedsInput(Exception):
 
 
 class Pipeline:
-    fixed = 0
     last_error: LLMError | None = None
 
     def __init__(self, services: Services, research_id: str) -> None:
@@ -127,6 +118,7 @@ class Pipeline:
         self.lang: str = self.params["language"]
         self.passes, self.queries, self.pages = volume(self.p, self.params["depth"])
         self.budget = self.s.budget(r)
+        self.prices = Prices(self.s, r)
 
     # ---- running ----
 
@@ -187,37 +179,11 @@ class Pipeline:
         self.store.event(self.id, "routed", profile=profiles[chosen].name)
         self.load()
 
-    def verify_cost(self) -> float:
-        if not self.p.verify:
-            return 0.0
-        return self.cost("checking", PASSAGES + 4500, MAX_TOKENS["verify"])
-
-    def report_cost(self, characters: int) -> float:
-        return self.cost("writing", characters + 9000, MAX_TOKENS["report"])
-
-    def short_cost(self) -> float:
-        """R-03: a brief report, if the long one does not fit in its limit."""
-        return self.cost("writing", self.fixed + SMALLEST + 9000, SHORT)
-
     async def _steps(self) -> dict[str, Any]:
         self.s.ready_for(self.r["profile_id"], bool(self.params.get("confidential")))
-        r = self.r
-        # R-03. What is always in the report, then a fair part of what may be read: the sources
-        # given to the report shrink if the money left asks for it, never the report itself.
-        self.fixed = len(r["query"]) + len(r["context"]) + len(r["answer"]) + 8000
-        self.fixed += TABLE if self.p.records else 0
-        self.fixed += TABLE // 2 if self.params.get("previous") else 0
-        pages = self.passes * self.pages
-        aside = self.report_cost(self.fixed + min(DIGEST, SMALLEST + pages * 700))
-        aside += self.short_cost()
-        # A longer report and its check: as long as they leave half of the money to search.
-        full = self.report_cost(self.fixed + min(DIGEST, SMALLEST + pages * PER_SOURCE))
-        full += self.short_cost() + self.verify_cost()
-        room = self.budget.room()
-        aside = full if room is None else max(aside, min(full, room / 2))
-        if self.p.records and self.p.records.group:
-            aside += self.cost("sorting", BATCH * LINE + 3000, MAX_TOKENS["group"])
-        self.budget.set_aside(aside)
+        if self.r["plan"] is None:
+            self.prices.check()  # R-09: the profile or the caps may have changed since the request
+        self.budget.set_aside(self.prices.aside(self.budget.room()))
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "plan": self.plan, "search": self.search, "select": self.select,
             "read": self.read, "gaps": self.gaps,
@@ -232,14 +198,7 @@ class Pipeline:
         except (BudgetReached, StopCollecting) as e:
             if self.store.research(self.id)["plan"] is None:
                 raise
-            reason = e.code if isinstance(e, BudgetReached) else e.reason
-            self.params["cut_at"] = stage
-            if isinstance(e, BudgetReached):
-                cap = next(x for x in self.budget.limits if x.code == e.code).value()
-                month = today().strftime("%Y-%m")
-                self.params["cut"] = {"code": e.code, "cap": cap, "month": month}
-            self.store.update(self.id, params=self.params)
-            self.store.warn(self.id, reason)
+            self.cut(stage, e)
         if stage != "verify" or not self.store.research(self.id)["report"]:
             self.store.update(self.id, stage="report")
             await self.report()
@@ -251,6 +210,25 @@ class Pipeline:
         self.store.event(self.id, "done")
         return {"status": "partial" if cut else "completed", "stage": "done", "error": None,
                 "error_detail": ""}  # fmt: skip
+
+    def cut(self, stage: str, e: BudgetReached | StopCollecting) -> None:
+        """Ended before its plan: why, and where to go on from."""
+        reason = e.code if isinstance(e, BudgetReached) else e.reason
+        self.params.setdefault("cut_at", stage)
+        if isinstance(e, BudgetReached):
+            cap = next(x for x in self.budget.limits if x.code == e.code).value()
+            month = today().strftime("%Y-%m")
+            self.params["cut"] = {"code": e.code, "cap": cap, "month": month}
+        self.store.update(self.id, params=self.params)
+        self.collected(reason)
+        self.store.warn(self.id, reason)
+
+    def collected(self, reason: str) -> None:
+        """R-83: why no other pass is made. The first reason is the true one."""
+        self.store.run(
+            "UPDATE researches SET stop_reason = ? WHERE id = ? AND stop_reason IS NULL",
+            reason, self.id,
+        )  # fmt: skip
 
     def count_failures(self) -> None:
         """R-34: a third of the work lost is not a complete research."""
@@ -269,13 +247,6 @@ class Pipeline:
             raise StopCollecting("stopped_by_user")
         if time.monotonic() - self.started > MAX_RUN_S:
             raise StopCollecting("stopped_too_long")
-
-    def cost(self, kind: CallType, characters: int, tokens_out: int) -> float:
-        """With the model that would serve now."""
-        return self.models(kind)[0].cost_eur(characters // 3, tokens_out)
-
-    def models(self, kind: CallType) -> list[Model]:
-        return self.s.models(kind, self.r["profile_id"], bool(self.params.get("confidential")))
 
     async def ask(
         self,
@@ -328,7 +299,8 @@ class Pipeline:
             k: v for k, v in plan.items() if k not in ("queries", "questions_to_requester")
         }
         self.store.update(self.id, plan=self.r["plan"], iteration=1)
-        for url in self.params.get("urls", []):
+        for given in self.params.get("urls", []):
+            url = await self.s.final_address(given) or given
             self.store.run(
                 "INSERT OR IGNORE INTO sources (research_id, iteration, key, url, engines, status)"
                 " VALUES (?, 1, ?, ?, '[\"requester\"]', 'selected')",
@@ -471,7 +443,7 @@ class Pipeline:
             self.store.run(
                 "UPDATE queries SET status = 'failed', error = ? WHERE id = ?", str(e), q["id"]
             )
-            self.store.warn(self.id, "engine_failed", engine=q["engine"], error=e.code)
+            self.store.warn(self.id, "engine_failed", engine=q["engine"], **why(e))
             return
         kept = 0
         for rank, h in enumerate(hits):
@@ -494,7 +466,7 @@ class Pipeline:
                 self.id, iteration, page_key(h.url), h.url, h.title[:300], h.snippet[:2000],
                 json.dumps([q["engine"]]), q["angle"], h.content,
                 h.full_url if h.full_url and is_web(h.full_url) else None, h.published, rank,
-                json.dumps(["retracted"] if h.retracted else []),
+                json.dumps([f for f, on in (("hidden", h.hidden), ("retracted", h.retracted)) if on]),
                 f'"{q["engine"]}"', q["engine"],
             ).fetchall()  # fmt: skip
             self.store.run(
@@ -540,7 +512,7 @@ class Pipeline:
             since = (today() - timedelta(days=self.p.max_age_days)).isoformat()
         refused = self.s.unreadable()
         for row in rows:
-            flags = {f for f in json.loads(row["flags"]) if f == "retracted"}
+            flags = {f for f in json.loads(row["flags"]) if f in ("retracted", "hidden")}
             if since and is_before(row["published"], since):
                 flags.add("old")
             if domain_of(row["url"]) in refused:
@@ -562,27 +534,7 @@ class Pipeline:
             found_by.setdefault(f["source_id"], []).append(f["query_id"])
         ranked = shortlist(self.marked(rows), found_by, self.p)
         if len(ranked) > self.pages or any(c["shown"] for c in ranked):
-            short = ranked
-            try:
-                answer = await self.ask(
-                    "select",
-                    prompts.select(
-                        self.asked, self.p, self.r["plan"]["sub_questions"], self.missing(), short,
-                        self.pages, self.tag,
-                    ),
-                    prompts.SELECT_SCHEMA,
-                )  # fmt: skip
-                numbers = dict.fromkeys(i for i in answer["chosen"] if 1 <= i <= len(short))
-                if numbers:
-                    ranked = [short[i - 1] for i in numbers]
-                    self.store.run(
-                        "UPDATE sources SET shown = 1 WHERE id IN (SELECT value FROM json_each(?))",
-                        json.dumps([c["id"] for c in short]),
-                    )
-            except LLMError as e:
-                if e.fatal:
-                    raise
-                self.store.warn(self.id, "select_failed")
+            ranked = await self.choose(ranked)
         chosen = pick(ranked, self.pages, self.p)
         whole = 0
         for c in chosen:
@@ -594,6 +546,54 @@ class Pipeline:
             )
         self.store.event(self.id, "selected", pages=len(chosen), iteration=self.iteration)
         return "read"
+
+    async def choose(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The model chooses, best first. One result may be what it refuses, or the list too long
+        for it: it is asked again by halves. What fails even so keeps the order of the engines, and
+        the reason is told (R-25)."""
+        try:
+            return await self.chosen(rows, self.pages)
+        except BudgetReached as e:
+            if self.used():
+                raise
+            # Nothing read yet: the money left is better spent on reading.
+            self.store.warn(self.id, "select_failed", **why(e))
+            return rows
+        except LLMError as e:
+            if e.fatal:
+                raise
+            if e.code not in HALVES or len(rows) < 2:
+                self.store.warn(self.id, "select_failed", **why(e))
+                return rows
+        picked, rest = [], []
+        for half in (rows[::2], rows[1::2]):
+            try:
+                picked.append(await self.chosen(half, max(1, self.pages // 2)))
+            except (LLMError, BudgetReached) as e:
+                if isinstance(e, LLMError) and e.fatal:
+                    raise
+                self.store.warn(self.id, "select_failed", **why(e))
+                rest.append(half)
+        # Each half in turn: the best of both come first.
+        return [c for turn in zip_longest(*picked, *rest) for c in turn if c]
+
+    async def chosen(self, rows: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+        answer = await self.ask(
+            "select",
+            prompts.select(
+                self.asked, self.p, self.r["plan"]["sub_questions"], self.missing(), rows, count,
+                self.tag,
+            ),
+            prompts.SELECT_SCHEMA,
+        )  # fmt: skip
+        numbers = dict.fromkeys(i for i in answer["chosen"] if 1 <= i <= len(rows))
+        if not numbers:
+            return rows
+        self.store.run(
+            "UPDATE sources SET shown = 1 WHERE id IN (SELECT value FROM json_each(?))",
+            json.dumps([c["id"] for c in rows]),
+        )
+        return [rows[i - 1] for i in numbers]
 
     # ---- reading ----
 
@@ -834,6 +834,7 @@ class Pipeline:
         if not self.used():
             self.nothing_used(n)
         if n >= self.passes:
+            self.collected("passes")
             return "report"
         fresh = self.store.value(
             "SELECT count(*) FROM sources WHERE research_id = ? AND iteration = ?"
@@ -841,6 +842,7 @@ class Pipeline:
         )  # fmt: skip
         if n > 1 and fresh < NEW_SOURCES:  # R-38
             self.store.event(self.id, "saturated", iteration=n)
+            self.collected("saturated")
             return "report"
         engines = self.engines()
         leads = [
@@ -885,9 +887,11 @@ class Pipeline:
         )  # fmt: skip
         if answer["enough"] and not forced and not papers:
             self.store.event(self.id, "enough", iteration=n)
+            self.collected("enough")
             return "report"
         if not self.add_queries(answer["queries"], n + 1, count) and not papers:
-            self.store.event(self.id, "enough", iteration=n)
+            self.store.event(self.id, "no_query", iteration=n)
+            self.collected("no_query")
             return "report"
         self.store.update(self.id, iteration=n + 1)
         self.store.event(self.id, "next_pass", iteration=n + 1)
@@ -984,9 +988,26 @@ class Pipeline:
                 sources, table, cut, self.lang, self.tag, self.previous(),
             )  # fmt: skip
 
+        try:
+            report, removed = await self.written(text, known)
+        except BudgetReached as e:  # R-03: what was found is never lost for lack of money
+            self.cut("report", e)
+            self.store.warn(self.id, "report_without_ai")
+            self.store.update(self.id, report=self.judged(self.plain_report()))
+            return
+        if removed:
+            self.store.warn(self.id, "findings_removed", count=removed)
+        if len(known) < self.used():
+            self.store.warn(self.id, "sources_left_out", count=self.used() - len(known))
+        self.store.update(self.id, report=self.judged(report))
+
+    async def written(
+        self, text: Callable[[int], str], known: set[int]
+    ) -> tuple[dict[str, Any], int]:
+        """The report of the model, and the number of findings removed for lack of a source."""
         prompt = text(self.affordable())
         log.info("research %s: report from ~%d tokens", self.id, estimate_tokens(prompt))
-        for attempt in range(2):
+        for _ in range(2):
             try:
                 answer = await self.ask("report", prompt, prompts.REPORT_SCHEMA, final=True)
             except BudgetReached:  # the first answer did not fit, a longer one costs too much
@@ -996,15 +1017,41 @@ class Pipeline:
                 )
             report, removed = check_report(answer, known)
             if report["findings"]:
-                break
-            if attempt:  # R-33b
-                raise LLMError("llm_bad_answer", "no finding with a source")
+                return report, removed
             prompt += "\n\nEvery finding must cite at least one [number] of the list above."
-        if removed:
-            self.store.warn(self.id, "findings_removed", count=removed)
-        if len(known) < self.used():
-            self.store.warn(self.id, "sources_left_out", count=self.used() - len(known))
-        self.store.update(self.id, report=self.judged(report))
+        raise LLMError("llm_bad_answer", "no finding with a source")  # R-33b
+
+    def plain_report(self) -> dict[str, Any]:
+        """R-03: written by the program when no call fits any more. No synthesis: what the best
+        sources say, each with its number, in the words kept while reading."""
+        w = prompts.PLAIN.get(self.lang, prompts.PLAIN["en"])
+        rows = self.store.all(
+            "SELECT number, title, extract, facts, answers FROM sources WHERE research_id = ?"
+            " AND status = 'used' AND copy_of IS NULL ORDER BY relevance * trust DESC, number",
+            self.id,
+        )
+        findings = []
+        for r in rows[:KEY_FACTS]:
+            facts = json.loads(r["facts"])
+            said = facts[0]["text"] if facts else r["extract"][:400]
+            findings.append({
+                "text": fix_citations(said, set()), "confidence": "low", "sources": [r["number"]],
+            })  # fmt: skip
+        blocks, told = [], set()
+        for i, question in enumerate(self.r["plan"]["sub_questions"], 1):
+            mine = [r for r in rows if i in json.loads(r["answers"]) and r["number"] not in told]
+            told |= {r["number"] for r in mine}
+            blocks.append((question, mine))
+        blocks.append((w["other"], [r for r in rows if r["number"] not in told]))
+        body = "\n\n".join(
+            f"## {title}\n\n"
+            + "\n".join(f"- {fix_citations(r['extract'], set())} [{r['number']}]" for r in mine)
+            for title, mine in blocks
+            if mine
+        )
+        empty = [c["question"] for c in coverage(self.store, self.id) if not c["sources"]]
+        return {"answer": w["answer"], "findings": findings, "body": body, "contradictions": [],
+                "gaps": empty, "next_steps": []}  # fmt: skip
 
     def judged(
         self, report: dict[str, Any], checks: dict[int, Any] | None = None
@@ -1036,9 +1083,10 @@ class Pipeline:
     async def verify(self) -> None:
         """R-36: the report against the passages of its sources. A failure here never costs the
         report: it is delivered, and said not to have been checked."""
-        if not self.p.verify:
+        r = self.store.research(self.id)
+        report = r["report"]
+        if not self.p.verify or any(w["code"] == "report_without_ai" for w in r["warnings"]):
             return
-        report = self.store.research(self.id)["report"]
         cited = [int(n) for n in re.findall(r"\[(\d+)\]", report["answer"])]
         items = [(report["answer"], list(dict.fromkeys(cited)))]
         items += [(f["text"], f["sources"]) for f in report["findings"]]
@@ -1096,10 +1144,12 @@ class Pipeline:
         room = self.budget.room()
         best = DIGEST
         if room is not None:
-            room -= self.short_cost() + self.verify_cost()
+            room -= self.prices.short() + self.prices.verify()
             for tries in (2, 1):
                 best = DIGEST
-                while best > SMALLEST and self.report_cost(self.fixed + best) * tries > room:
+                while (
+                    best > SMALLEST and self.prices.report(self.prices.fixed + best) * tries > room
+                ):
                     best -= 5000
                 if best > SMALLEST:
                     break
@@ -1137,8 +1187,8 @@ class Pipeline:
             rank[row["source_id"]] += 1
         rows = [rows[i] for _, i in sorted(turns)]
         # From here only the report itself is set aside.
-        fixed_cost = self.report_cost(self.fixed + SMALLEST) + self.short_cost()
-        fixed_cost += self.verify_cost()
+        prices = self.prices
+        fixed_cost = prices.report(prices.fixed + SMALLEST) + prices.short() + prices.verify()
         self.budget.set_aside(min(self.budget.reserve, fixed_cost))
         made: dict[str, dict[str, Any]] = {}
         done = 0
@@ -1227,9 +1277,15 @@ def coverage(store: Any, research_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def sources_digest(store: Any, research_id: str, room: int) -> tuple[str, set[int]]:
+def sources_digest(
+    store: Any, research_id: str, room: int, numbers: dict[int, int] | None = None
+) -> tuple[str, set[int]]:
     """The best sources of each sub-question in turn: when room lacks, no question loses all of
-    its own. Returns the text and the numbers really in it."""
+    its own. Returns the text and the numbers really in it. numbers: those of the project."""
+
+    def named(n: int) -> int:
+        return numbers[n] if numbers else n
+
     rows = store.all(
         "SELECT * FROM sources WHERE research_id = ? AND status = 'used'"
         " ORDER BY copy_of IS NOT NULL, relevance * trust DESC, number",
@@ -1251,10 +1307,10 @@ def sources_digest(store: Any, research_id: str, room: int) -> tuple[str, set[in
         bias = json.loads(r["bias"])
         about = ", ".join(map(str, r["answers"]))
         text = (
-            f"[{r['number']}] {r['title']} | {domain_of(r['url'])} | {r['published'] or 'no date'} | "
+            f"[{named(r['number'])}] {r['title']} | {domain_of(r['url'])} | {r['published'] or 'no date'} | "
             f"trust {r['trust']}/100, {r['kind']}{' | bias: ' + ', '.join(bias) if bias else ''}"
             f"{' | sub-questions: ' + about if about else ''}"
-            f"{' | same text as [' + str(r['copy_of']) + ']' if r['copy_of'] else ''}"
+            f"{' | same text as [' + str(named(r['copy_of'])) + ']' if r['copy_of'] else ''}"
             f"{prompts.flags(r)}"
             f"{' | ' + prompts.READ_AS[r['partial']] if r['partial'] else ''}\n{r['extract']}"
             + "".join(f"\n  fact: {f['text']} « {f['quote']} »" for f in json.loads(r["facts"]))
@@ -1267,11 +1323,14 @@ def sources_digest(store: Any, research_id: str, room: int) -> tuple[str, set[in
     return "\n\n".join(out), shown
 
 
-def data_lines(store: Any, r: dict[str, Any], room: int) -> str:
+def data_lines(
+    store: Any, r: dict[str, Any], room: int, named: dict[int, int] | None = None
+) -> str:
     """The table of a research for a prompt, the first rows as many as fit."""
     out = []
     for row in research_records(store, r["id"], Profile.model_validate(r["profile"])):
-        numbers = "".join(f"[{n}]" for n in (row["number"], *row["also"]))
+        places = [named[n] if named else n for n in (row["number"], *row["also"])]
+        numbers = "".join(f"[{n}]" for n in dict.fromkeys(places))
         line = f"{numbers} {prompts.compact(row['data'])[:LINE]}"
         if row["unverified"]:
             line += f" (unverified: {', '.join(row['unverified'])})"

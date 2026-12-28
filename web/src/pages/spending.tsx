@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 import { api, type CallType, type ProfileRow, type Spending, type SpendingLine } from "@/api";
@@ -185,7 +186,18 @@ function Projects({ data, current }: { data: Spending; current: boolean }) {
             label: t("spending.name"),
             className: "w-full break-words",
             value: (r) => r.name || t("spending.noProject"),
-            render: (r) => r.name || t("spending.noProject"),
+            render: (r) =>
+              r.name ? (
+                <Link
+                  to="/project"
+                  search={{ name: r.name }}
+                  className="focus-ring rounded-sm hover:underline"
+                >
+                  {r.name}
+                </Link>
+              ) : (
+                t("spending.noProject")
+              ),
           },
           {
             key: "eur",

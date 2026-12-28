@@ -64,8 +64,9 @@ async def test_r03_r34_cap_reached_still_gives_a_report(h: Harness) -> None:
 
 
 async def test_r02_nothing_is_spent_when_the_cap_is_too_low(h: Harness) -> None:
-    r = await h.research(max_cost_eur=0.001)
-    assert (r["status"], r["error"]) == ("failed", "budget_research")
+    body = {"query": "Widget X200", "profile": "best_price", "max_cost_eur": 0.001}
+    r = await h.http.post("/api/researches", json=body)
+    assert (r.status_code, r.json()["detail"]) == (409, "cap_too_low")
     assert h.world.calls == []
 
 
@@ -100,9 +101,8 @@ async def test_r41_one_engine_down_is_said(h: Harness) -> None:
     h.world.serper_status = 403
     r = await h.research()
     assert r["status"] == "completed"
-    assert {"code": "engine_failed", "engine": "serper_shopping", "error": "engine_refused"} in r[
-        "warnings"
-    ]
+    failed = [w for w in r["warnings"] if w["code"] == "engine_failed"]
+    assert (failed[0]["engine"], failed[0]["error"]) == ("serper_shopping", "engine_refused")
 
 
 @pytest.mark.parametrize("step", ["plan", "read", "gaps", "report"])
@@ -121,7 +121,7 @@ async def test_r20_select_failure_uses_the_order(h: Harness) -> None:
     await h.http.put("/api/profiles/best_price", json={"profile": {**p, "pages": 2}})
     h.world.llm_broken = {"select"}
     r = await h.research()
-    assert r["status"] == "completed" and {"code": "select_failed"} in r["warnings"]
+    assert r["status"] == "completed" and "select_failed" in [w["code"] for w in r["warnings"]]
 
 
 async def test_r41_key_refused_stops_at_once(h: Harness) -> None:

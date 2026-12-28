@@ -71,7 +71,18 @@ export function ResearchesPage() {
           </Link>
           <span className="block text-[13px] text-muted-foreground">
             {r.profile_name || t("new.profile.auto")}
-            {r.project && ` · ${r.project}`}
+            {r.project && (
+              <>
+                {" · "}
+                <Link
+                  to="/project"
+                  search={{ name: r.project }}
+                  className="focus-ring rounded-sm hover:underline"
+                >
+                  {r.project}
+                </Link>
+              </>
+            )}
           </span>
         </>
       ),
@@ -114,9 +125,18 @@ export function ResearchesPage() {
       <PageHeader
         title={t("nav.researches")}
         actions={
-          <Button asChild>
-            <Link to="/">{t("nav.new")}</Link>
-          </Button>
+          <>
+            {search.project && (
+              <Button variant="outline" asChild>
+                <Link to="/project" search={{ name: search.project }}>
+                  {t("project.open")}
+                </Link>
+              </Button>
+            )}
+            <Button asChild>
+              <Link to="/">{t("nav.new")}</Link>
+            </Button>
+          </>
         }
       />
       <Card>

@@ -50,6 +50,8 @@ class World:
         self.refuse: Any = None
         self.finish = "stop"
         self.follow_text = "Yes, in 2 days [1]."
+        # Cites the first source of every research shown, and one that does not exist.
+        self.project_answer: dict[str, Any] = {"contradictions": [], "enough": True}
         self.last_llm: dict[str, Any] = {}
         self.dead_llm: set[str] = set()  # hosts of the providers that do not answer
         # The European Central Bank: dollars for one euro, and the day. None: no answer.
@@ -126,7 +128,7 @@ class World:
             for name, key in (
                 ("route", "profile"), ("plan", "sub_questions"), ("select", "chosen"), ("read", "pages"),
                 ("gaps", "known"), ("group", "groups"), ("report", "findings"), ("test", "capital"),
-                ("follow", "answer"),
+                ("project", "contradictions"), ("follow", "answer"),
                 ("verify", "checks"), ("look", "queries"),
             )
             if key in keys
@@ -254,3 +256,10 @@ class World:
 
     def _follow(self, _: str, __: Any) -> Any:
         return {"answer": self.follow_text, "enough": True}
+
+    def _project(self, user: str, _: Any) -> Any:
+        first = [m[1] for m in re.finditer(r"\nSOURCES:\n\[(\d+)\]", user)]
+        return {
+            "answer": f"Both say so {''.join(f'[{n}]' for n in first)} [999].",
+            **self.project_answer,
+        }

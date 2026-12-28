@@ -135,7 +135,10 @@ function Nav({ onGo }: { onGo?: () => void }) {
   return (
     <nav aria-label={t("nav.label")} className="flex flex-1 flex-col gap-1">
       {NAV.map(({ to, key, icon: Icon }) => {
-        const active = to === "/" ? path === "/" : path.startsWith(to);
+        const active =
+          to === "/"
+            ? path === "/"
+            : path.startsWith(to) || (to === "/researches" && path === "/project");
         return (
           <Link
             key={to}

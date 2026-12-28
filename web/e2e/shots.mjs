@@ -53,11 +53,12 @@ await Promise.all(
       "profiles/best_price",
       "engines",
       "spending",
+      "project?name=Workshop",
       "access",
       "administration",
     ]) {
       await page.goto(`${base}/${path}`);
-      await shot(path.replace("/", "-"));
+      await shot(path.replace(/\W+/g, "-"));
     }
     await page.goto(`${base}/access`);
     await page.getByRole("button", { name: "Nouveau jeton" }).click();

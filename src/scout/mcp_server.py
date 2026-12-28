@@ -27,6 +27,7 @@ How to use it:
 2. start_research: gives an id at once. A research takes from 2 to 20 minutes.
 3. get_research with wait_seconds=50, again until the status is completed, partial or failed. If needs_input: answer_questions.
 4. get_report: the full report with its numbered sources, each key finding checked against them; get_records: the whole data table. ask_research: a further question on the same sources, without a new research.
+To use a whole project: get_project (its researches, costs and limits), ask_project (one answer from all of them), get_records with `project` (all their data).
 Before a new research, look with list_researches and list_watches whether it was already made.
 Always give `project`, the same word for the same project: it sorts researches and spending.
 For a quick look, quick_search and read_page answer in seconds, without analysis.
@@ -55,6 +56,11 @@ HINTS = {
     "no_engine": "no search engine of this profile is connected: try another profile",
     "unknown_profile": "see list_profiles",
     "unknown_research": "see list_researches",
+    "unknown_project": "the labels known are given; see also list_researches",
+    "no_finished_research": "no research of this project has a report yet: see get_project",
+    "cap_too_low": "euros needed at least to end with a report: nothing was spent; raise max_cost_eur,"
+    " or choose depth quick",
+    "interrupted": "stopped before its end: ask again",
 }
 
 
@@ -122,7 +128,8 @@ def build_mcp(api: Any) -> Any:
         context: what is already known, constraints, what the answer will be used for.
         depth: quick (one pass, about 2-4 min), standard, deep (one more pass, double volume).
         language: two-letter code of the report (default: language of the app).
-        max_cost_eur: lowers the spending cap for this research; it cannot raise it.
+        max_cost_eur: lowers the spending cap for this research; it cannot raise it. Too low to end
+        with a report: refused at once (cap_too_low), with the least it takes.
         can_ask: true if you can answer questions when the request is ambiguous (status needs_input).
         project: free label of the project this serves, always the same for one project
         (default: the one the owner gave to your token).
@@ -155,9 +162,13 @@ def build_mcp(api: Any) -> Any:
         asked with ask_research and their answers. profile_id is empty until Scout has chosen.
         cost_eur: converted at the rate of the day of each call, never changed afterwards.
         cost_usd: null for a research older than this figure.
+        stop_reason: why no other pass was made. passes (all those planned), enough (the review found
+        the elements sufficient), saturated (almost nothing new), no_query (no new query to make),
+        stopped_by_user, stopped_too_long, or budget_... for a cap. null: not over, or not known.
+        A warning gives its cause in `error` and `detail`.
         """
         r = await call("GET", f"/researches/{research_id}", params={"wait": wait_seconds})
-        keys = ("id", "title", "status", "stage", "profile_id", "depth", "progress", "questions",
+        keys = ("id", "title", "status", "stage", "stop_reason", "profile_id", "depth", "progress", "questions",
                 "warnings", "error", "error_detail", "cost_eur", "cost_usd", "created_at", "finished_at", "answer", "project", "confidential")  # fmt: skip
         follow = ("question", "status", "answer", "enough", "error")
         return {
@@ -187,6 +198,7 @@ def build_mcp(api: Any) -> Any:
         Each finding was compared with its sources: `check` is supported, partly or unsupported,
         with the reason; never repeat an unsupported one as a fact. `only_vendors`: said only by
         those who sell it. `copy_of`: a source that carries the same text as another one.
+        Flag `hidden` on a source: its address is one of the search engine, the page is not known.
         `method`: the figures of the research and the independent sources of each sub-question.
         All end with the limits of the research: tell them with the results.
         """
@@ -195,14 +207,40 @@ def build_mcp(api: Any) -> Any:
 
     @mcp.tool(annotations=READS)
     async def get_records(
-        research_id: str, limit: int = 50, offset: int = 0, group: int | None = None
+        research_id: str = "",
+        project: str = "",
+        query: str = "",
+        profile: str = "",
+        since: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        group: int | None = None,
     ) -> Any:
-        """Data table of a research (offers, reviews, studies...), a part at a time, best first.
+        """Data table (offers, reviews, studies...) of one research, or of a whole project.
 
-        total: number of records; go on with offset while offset + limit < total.
-        group: only one group (its id is in `groups` of get_report in json).
+        Give research_id or project, not both. total: number of records; go on with offset while
+        offset + limit < total.
+        group: only one group of a research (its id is in `groups` of get_report in json).
+        With project: the data of all its completed and partial researches, the most recent first.
+        query: words that a record, its page or its research must all hold. profile: only the
+        researches of this profile. since: only the researches made from this day on (YYYY-MM-DD).
+        Each record says its research_id and its profile_id, whose fields it follows; `source` is
+        the number of its source in that research. `page` is the same for one page read by several
+        researches, which `also_in` lists: count pages, not rows. sources_total: different pages.
         """
-        params = {"format": "page", "limit": limit, "offset": offset}
+        if bool(research_id) == bool(project):
+            raise ToolError("give research_id or project, one of the two")
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if project:
+            if group is not None:
+                raise ToolError("group: only with research_id")
+            params |= {"name": project, "q": query, "profile": profile}
+            if since:
+                params["since"] = since
+            return await call("GET", "/projects/records", params=params)
+        if query or profile or since:
+            raise ToolError("query, profile and since: only with project")
+        params["format"] = "page"
         if group is not None:
             params["group"] = group
         return await call("GET", f"/researches/{research_id}/records", params=params)
@@ -241,6 +279,37 @@ def build_mcp(api: Any) -> Any:
         return await call(
             "POST", f"/researches/{research_id}/questions", json={"question": question, "wait": 50}
         )
+
+    @mcp.tool()
+    async def ask_project(project: str, question: str) -> Any:
+        """Ask one question to all the completed and partial researches of a project. Needs a write
+        token. No web search: it is answered from their reports, data and sources only.
+
+        project: its label. question: a whole question, with its own context.
+        answer: each [n] is in `sources`, with its address and, in `in`, the research and the number
+        of the source there. contradictions: what the researches say differently: tell them.
+        enough=false: the sources do not answer fully; the answer says what to look for.
+        researches_left_out: researches too many to be read; ask a narrower question, or use
+        ask_research on one of them.
+        status pending after 50 seconds: ask the same question again a little later, it is not paid
+        for twice. Its cost counts in the caps of the month, of your token and of the project. One
+        confidential research in the project: only the trusted AI providers are used.
+        """
+        body = {"project": project, "question": question, "wait": 50}
+        return await call("POST", "/projects/questions", json=body)
+
+    @mcp.tool(annotations=READS)
+    async def get_project(project: str) -> Any:
+        """A whole project at a glance, without any AI call: the state and quality of its researches.
+
+        For each research: title, profile, depth, status, stop_reason, cost, active time in seconds,
+        pages opened and failed, sources used, warnings. totals: their sums, and the number of
+        distinct sources and sites (a page used by several researches counts once).
+        other_cost_eur: spent for the project beside its researches (questions, quick searches,
+        deleted researches). cost_usd null: not known for at least one call.
+        questions: the last ones asked with ask_project, and their answers.
+        """
+        return await call("GET", "/projects/detail", params={"name": project})
 
     @mcp.tool(annotations=READS)
     async def list_researches(

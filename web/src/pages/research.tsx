@@ -1137,7 +1137,18 @@ export function ResearchPage() {
               {euros(lang, r.cost_eur)} ·{" "}
               {r.cost_usd == null ? t("cost.noDollars") : dollars(lang, r.cost_usd)} ·{" "}
               {r.caller === "admin" ? t("caller.admin") : t("caller.by", { name: r.caller })}
-              {r.project && ` · ${r.project}`}
+              {r.project && (
+                <>
+                  {" · "}
+                  <Link
+                    to="/project"
+                    search={{ name: r.project }}
+                    className="focus-ring rounded-sm underline underline-offset-2"
+                  >
+                    {r.project}
+                  </Link>
+                </>
+              )}
             </span>
           </span>
         }
@@ -1156,6 +1167,12 @@ export function ResearchPage() {
         <p className="mt-2 whitespace-pre-wrap">{r.query}</p>
         {r.context && <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{r.context}</p>}
       </details>
+      {r.stop_reason && (
+        <p className="text-sm text-muted-foreground">
+          {t("stop.line", { pass: r.method.passes, passes: r.method.planned })}{" "}
+          {codeText(t, "stop", r.stop_reason)}.
+        </p>
+      )}
       <Actions r={r} />
       {isActive(r.status) && (
         <Card>

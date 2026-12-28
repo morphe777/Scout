@@ -55,6 +55,7 @@ def method(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         **(found or {}),
         **(asked or {}),
         "passes": r["iteration"],
+        "planned": volume(Profile.model_validate(r["profile"]), r["params"]["depth"])[0],
         "kinds": {k["kind"] or "other": k["n"] for k in kinds},
         "coverage": coverage(store, r["id"]),
     }
@@ -111,6 +112,8 @@ def summary(store: Store, r: dict[str, Any]) -> dict[str, Any]:
         "caller": r["caller"],
         "status": r["status"],
         "stage": r["stage"],
+        # R-83: why no other pass was made. Null: not over, or not known.
+        "stop_reason": r["stop_reason"],
         "depth": r["params"]["depth"],
         "confidential": bool(r["params"].get("confidential")),
         "created_at": iso(r["created_at"]),
