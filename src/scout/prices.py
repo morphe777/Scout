@@ -1,9 +1,6 @@
 """What a research will cost at least, before it spends anything.
 
 R-03  The report, its shorter second try and the grouping are set aside from the start.
-R-08  A provider may bill more than the worst case of a call (it ignores the limit of an answer,
-      counts hidden words, adds a fee): what the last calls of the same model and step have shown is
-      applied to the next ones.
 R-09  A cap under which the research could not end is refused before any spending, with the
       least that it needs.
 """
@@ -50,8 +47,7 @@ class Prices:
         """The worst case, with the model that would serve now."""
         confidential = bool(self.params.get("confidential"))
         model = self.s.models(TYPE_OF[step], self.r["profile_id"], confidential)[0]
-        worst = model.cost_eur(characters // 3, tokens_out or MAX_TOKENS[step])
-        return worst * self.s.excess(model, step)
+        return model.cost_eur(characters // 3, tokens_out or MAX_TOKENS[step])
 
     def report(self, characters: int) -> float:
         return self.cost("report", characters + 9000)

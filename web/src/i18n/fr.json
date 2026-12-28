@@ -572,7 +572,7 @@
   "error.llm_declined": "Le modèle a refusé de répondre à cette demande. Essaie un autre modèle.",
   "error.llm_login_required": "La passerelle d'IA demande une nouvelle connexion.",
   "error.llm_limit_reached": "Les limites de l'abonnement d'IA sont atteintes. Reprends plus tard.",
-  "error.budget_research": "Plafond de la recherche trop bas pour ce travail.",
+  "error.budget_research": "Plafond de la recherche atteint : il ne reste pas assez d'argent. Augmente-le pour continuer.",
   "error.budget_month": "Plafond du mois atteint.",
   "error.budget_token": "Plafond mensuel du jeton atteint.",
   "error.stopped_by_user": "Recherche conclue avant d'avoir commencé.",

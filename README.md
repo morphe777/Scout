@@ -14,7 +14,7 @@ Self-hosted research tool for AI agents: ask a question over MCP, get a sourced 
 - **Alerts**: a JSON POST to the address of your choice when a watch ends or fails, when a question waits, when the monthly cap is near.
 - **Projects**: a label gathers the researches, data and costs of a project; one question can be answered from all of them.
 - **Costs in euros and dollars**, converted at the European Central Bank rate of the day of each call, read every day; a past cost never changes.
-- **Spending caps** per research, month, token and project, checked before each paid call, or unlimited. A cap too low to end is refused at once; a research that reaches its cap still gives a report.
+- **Spending caps** per research, month, token and project, checked before each paid call, or unlimited. A cap too low to end is refused at once. A research that reaches its cap ends with a report from what was found; if the money left does not pay for it, it is an error, and it goes on from there once the cap is raised.
 - **Access**: one token per agent, read or write, with an optional end date and cap; it can be changed, renewed or revoked.
 - **AI models**: any OpenAI-compatible provider. Two are enough, a fast one and a strong one; each type of call (reflection, sorting, reading, writing, check) can have its own, with a backup if the provider is down, and a profile can have its exceptions.
 - **Confidential researches**: only the AI providers you trust are used, at every step, or the research is refused. The keywords still go to the search engines.
@@ -56,7 +56,7 @@ Main tools: `list_profiles`, `start_research`, `get_research`, `get_report`, `ge
 ## Limits
 - Quality depends on the models chosen and on the engines connected: at least one web engine is needed.
 - Browserless opens pages in a real browser: Scout makes it refuse private addresses, but keep it on a network that cannot reach your other services.
-- A provider that bills more than its announced limits can make one call go slightly over a cap: the next ones take it into account.
+- A provider that bills more than its announced limits can make a call go slightly over a cap.
 - When a provider gives no usage figures, or a call is cut, its cost is estimated on the high side.
 - Sites that block robots need Browserless; pages behind a login or a paywall are not read: Scout then keeps the few lines given by the search engine, and says so.
 - The check of the report is made by an AI model too: it finds many weak statements, not all of them.

@@ -46,7 +46,7 @@ async def test_r03_cap_reached_while_reading_gives_a_report(h: Harness, cap: flo
     assert h.store.spent(r["id"]) <= 0.3
 
 
-async def test_r03_a_report_without_ai_when_nothing_fits_any_more(h: Harness) -> None:
+async def test_r03_no_money_left_for_a_report_is_an_error(h: Harness) -> None:
     def swallowed(step: str, _: str) -> None:
         """The last reading eats all that was set aside."""
         cost = 0.207 if step == "read" else 0.001
@@ -55,40 +55,20 @@ async def test_r03_a_report_without_ai_when_nothing_fits_any_more(h: Harness) ->
     h.world.refuse = swallowed
     h.store.save_settings({"parallel_pages": 1})
     r = await h.research(max_cost_eur=0.21)
-    assert "report" not in steps(h)
-    assert r["status"] == "partial" and "report_without_ai" in codes(r)
-    report = r["report"]
-    assert report["findings"][0]["sources"] == [1] and "2 days" in report["findings"][0]["text"]
-    assert report["findings"][0]["confidence"] == "low" and "[1]" in report["body"]
-    assert "verify_failed" not in codes(r)
-    md = (await h.http.get(f"/api/researches/{r['id']}/report?format=brief")).text
-    assert "sans synthèse" in md and "rédigé sans IA" in md
-    # More money: the same sources, and a real report this time.
+    assert "report" not in steps(h) and r["report"] is None
+    assert (r["status"], r["error"], r["stop_reason"]) == ("failed", *["budget_research"] * 2)
+    assert "budget_research" not in codes(r)  # it would say that a report was made
+    # Never the same cap for the same end.
+    same = await post(h.http, f"/researches/{r['id']}/resume")
+    assert same.json()["detail"] == "cap_unchanged"
+    # The cap raised: it goes on, without reading again what was read.
+    read = steps(h).count("read")
     h.world.refuse, h.world.usage = None, {"prompt_tokens": 1000, "completion_tokens": 200}
     await post(h.http, f"/researches/{r['id']}/resume", max_cost_eur=5)
     again = await h.wait(r["id"])
     assert again["status"] == "completed" and "Cheap shop" in again["report"]["answer"]
-    assert "report_without_ai" not in codes(again)
-
-
-async def test_r08_what_a_provider_bills_is_expected_next_time(h: Harness) -> None:
-    model = h.services.models("sorting")[0]
-    assert h.services.excess(model, "select") == 1
-
-    def call(**values: Any) -> None:
-        h.store.record_call(
-            **{"research_id": None, "caller": "admin", "kind": "llm", "service": model.provider,
-               "model": model.model, "step": "select", "cost_usd": 0.004, "worst_usd": 0.002, **values}
-        )  # fmt: skip
-
-    call(step="read")
-    call(error="llm_timeout")
-    call(worst_usd=None)
-    assert h.services.excess(model, "select") == 1
-    call()
-    assert h.services.excess(model, "select") == pytest.approx(2)
-    call(cost_usd=9.0)
-    assert h.services.excess(model, "select") == 5  # one odd bill does not close everything
+    urls = [s["url"] for s in (await h.http.get(f"/api/researches/{r['id']}/sources")).json()]
+    assert len(urls) == len(set(urls)) and steps(h).count("read") - read < len(urls)
 
 
 # ---- R-09: refused before any spending ----
@@ -241,8 +221,10 @@ async def test_r83_cut_short(h: Harness, monkeypatch: pytest.MonkeyPatch, how: s
             h.store.run("UPDATE researches SET finish_early = '1'")
         elif how == "stopped_too_long":
             monkeypatch.setattr("scout.pipeline.MAX_RUN_S", -1)
-        else:
-            h.store.save_settings({"month_cap_eur": 0.0001})
+        else:  # room for the report, not for another pass
+            rid = h.store.value("SELECT id FROM researches")
+            aside = Prices(h.services, h.store.research(rid)).aside(None)
+            h.store.save_settings({"month_cap_eur": h.store.month_spent() + aside + 0.001})
 
     h.world.on_llm = cut
     r = await h.research()

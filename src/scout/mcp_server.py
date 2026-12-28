@@ -49,7 +49,8 @@ HINTS = {
     "budget_month": "monthly cap reached: only the owner can raise it",
     "budget_token": "monthly cap of this token reached: only the owner can raise it",
     "budget_project": "monthly cap of this project reached: only the owner can raise it",
-    "budget_research": "cap of the research too low for this work",
+    "budget_research": "cap of the research reached, not enough money left: nothing read is lost;"
+    " only the owner can raise it, then the research goes on from there",
     "llm_not_set": "the owner has not chosen the AI models yet",
     "not_confidential": "no trusted AI provider for this type of call: only the owner can allow one;"
     " never start it again as not confidential without their consent",

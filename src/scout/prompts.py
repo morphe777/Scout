@@ -69,19 +69,6 @@ FLAGS = {
     "retracted": "MARKED AS RETRACTED: do not rely on its results",
     "hidden": "ADDRESS HIDDEN BY THE SEARCH ENGINE: the site is not known",
 }
-# R-03: the report that the program writes when no call to a model fits any more.
-PLAIN = {
-    "fr": {
-        "answer": "Un plafond de dépense a été atteint avant la rédaction. Voici, sans synthèse, "
-        "ce que disent les sources lues.",
-        "other": "Autres éléments",
-    },
-    "en": {
-        "answer": "A spending cap was reached before the report was written. Here is what the "
-        "sources say, without a synthesis.",
-        "other": "Other elements",
-    },
-}
 
 
 def flags(source: dict[str, Any]) -> str:

@@ -572,7 +572,7 @@
   "error.llm_declined": "The model refused to answer this request. Try another model.",
   "error.llm_login_required": "The AI gateway needs a new login.",
   "error.llm_limit_reached": "The limits of the AI subscription are reached. Resume later.",
-  "error.budget_research": "Cap of the research too low for this work.",
+  "error.budget_research": "Cap of the research reached: not enough money left. Raise it to go on.",
   "error.budget_month": "Cap of the month reached.",
   "error.budget_token": "Monthly cap of the token reached.",
   "error.stopped_by_user": "Research concluded before it began.",

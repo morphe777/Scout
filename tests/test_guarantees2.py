@@ -117,9 +117,7 @@ async def test_r05_a_cap_lowered_holds_at_once(h: Harness) -> None:
     h.world.on_llm = lower
     r = await h.research()
     kinds = [s for s, _ in h.world.prompts]
-    assert "report" not in kinds and "gaps" not in kinds
-    # R-03: what was read is told all the same, without another call.
-    assert r["status"] == "partial" and r["stop_reason"] == "budget_month" and r["report"]
+    assert r["error"] == "budget_month" and "report" not in kinds and "gaps" not in kinds
 
 
 async def test_r51_revoked_stops_its_researches(h: Harness) -> None:

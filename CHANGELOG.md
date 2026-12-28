@@ -2,6 +2,11 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
+## [0.5.1] - 2026-12-28
+### Changed
+- When the money left does not pay for a report, the research ends with an error, no longer with a report written without AI. Nothing read is lost: raise the cap, and resuming goes on from there.
+- What a provider bills beyond the worst case expected no longer changes the money set aside for its next calls. A cap reached is raised by the person.
+
 ## [0.5.0] - 2026-12-28
 ### Added
 - Whole projects. MCP: `get_project` (state, cost and quality of each research, totals), `ask_project` (one answer from all the finished researches, each source with its research, contradictions told), `get_records` with `project` (all the data, filtered by words, profile and date). A page read by several researches counts as one source.

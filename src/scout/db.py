@@ -193,6 +193,11 @@ MIGRATIONS = [
         DELETE FROM project_questions WHERE instr(researches, '"' || OLD.id || '"') > 0;
     END;
     """,
+    """
+    -- The worst case of a call is no longer corrected with the bills: a cap reached is raised.
+    DROP INDEX calls_step;
+    ALTER TABLE calls DROP COLUMN worst_usd;
+    """,
 ]
 
 

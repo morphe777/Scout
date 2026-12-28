@@ -27,8 +27,6 @@ from scout.store import Store
 
 BACKUP_S = 300  # the backup serves so long before the first model is tried again
 PARTIAL = {"select", "read", "group", "verify"}  # R-24: a part of these is worth having
-SEEN_CALLS = 30  # R-08
-MAX_EXCESS = 5.0  # one odd bill must not close the app
 UNREADABLE = 3  # refusals in a row
 UNREADABLE_DAYS = 30
 UI = "admin"  # the person, in the interface
@@ -113,16 +111,6 @@ class Services:
 
     # ---- caps ----
 
-    def excess(self, model: Model, step: str) -> float:
-        """R-08: the most that its last calls went over their worst case; 1 when they did not."""
-        ratio = self.store.value(
-            "SELECT max(cost_usd / worst_usd) FROM (SELECT cost_usd, worst_usd FROM calls"
-            " WHERE step = ? AND model = ? AND service = ? AND worst_usd > 0 AND error IS NULL"
-            " ORDER BY id DESC LIMIT ?)",
-            step, model.model, model.provider, SEEN_CALLS,
-        )  # fmt: skip
-        return min(MAX_EXCESS, max(1.0, float(ratio or 1)))
-
     def shared_limits(self, caller: str, project: str = "") -> list[Limit]:
         """R-01: the month of the app, of the token and of the project."""
         store = self.store
@@ -198,7 +186,7 @@ class Services:
                     service=model.provider, model=model.model, step=step,
                     input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
                     cost_usd=usage.cost_usd, usd_eur=model.rate, ms=usage.ms, error=usage.error,
-                    estimated=int(usage.estimated), worst_usd=usage.worst_usd, **payer,
+                    estimated=int(usage.estimated), **payer,
                 )  # fmt: skip
 
             return record
@@ -208,7 +196,7 @@ class Services:
                 return await self.llm.ask(
                     model, system, user, schema, max_tokens, recorder(model), guard,
                     2 if following else 4,  # no need to insist when another one is ready
-                    step in PARTIAL, self.excess(model, step),
+                    step in PARTIAL,
                 )  # fmt: skip
             except LLMError as e:
                 if following is None or not is_down(e):

@@ -4,13 +4,13 @@ R-01  Caps are per research, and per calendar month (Paris): all, per token, per
       No value = unlimited.
 R-02  A call starts only if its worst case fits under every cap, whatever runs in parallel.
 R-03  The cost of the final report is set aside from the start: a capped research still ends
-      with a report. If even a brief one does not fit any more, the program writes it from the
-      facts of the sources, without a model.
+      with a report. If even a brief one does not fit any more, the research fails with the cap as
+      its error: nothing read is lost, and it goes on from there once the cap is raised.
 R-04  A caller may lower the cap of its research, never raise it: only the person can.
       The cap that the person sets to resume a research replaces the general one.
 R-05  A cap that changes holds at once, for what is already running too.
 R-05b The money set aside for the reports counts for the researches that run in parallel.
-R-08, R-09: see scout.prices.
+R-09: see scout.prices.
 """
 
 from collections.abc import Callable, Iterator, Sequence

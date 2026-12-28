@@ -70,7 +70,6 @@ EXCERPT = 80  # characters of a search result worth reading when the page refuse
 FIRST_LOOK = 3  # broad queries before the plan
 SEEDS = 6  # papers whose citations are followed
 PAGE_LINKS = 25  # shown to the reader
-KEY_FACTS = 8  # of a report written without AI
 
 
 def split_site(text: str) -> tuple[str, str]:
@@ -154,6 +153,9 @@ class Pipeline:
         if self.r["report"]:  # R-43
             self.store.warn(self.id, "resume_failed", error=code)
             return {"status": "partial"}
+        # « Report made with what was found » would be false.
+        left = [w for w in self.store.research(self.id)["warnings"] if w["code"] != code]
+        self.store.update(self.id, warnings=left)
         return {"status": "failed", "error": code, "error_detail": detail}
 
     async def route(self) -> None:
@@ -990,11 +992,9 @@ class Pipeline:
 
         try:
             report, removed = await self.written(text, known)
-        except BudgetReached as e:  # R-03: what was found is never lost for lack of money
+        except BudgetReached as e:  # R-03: an error; a higher cap goes on from here
             self.cut("report", e)
-            self.store.warn(self.id, "report_without_ai")
-            self.store.update(self.id, report=self.judged(self.plain_report()))
-            return
+            raise
         if removed:
             self.store.warn(self.id, "findings_removed", count=removed)
         if len(known) < self.used():
@@ -1020,38 +1020,6 @@ class Pipeline:
                 return report, removed
             prompt += "\n\nEvery finding must cite at least one [number] of the list above."
         raise LLMError("llm_bad_answer", "no finding with a source")  # R-33b
-
-    def plain_report(self) -> dict[str, Any]:
-        """R-03: written by the program when no call fits any more. No synthesis: what the best
-        sources say, each with its number, in the words kept while reading."""
-        w = prompts.PLAIN.get(self.lang, prompts.PLAIN["en"])
-        rows = self.store.all(
-            "SELECT number, title, extract, facts, answers FROM sources WHERE research_id = ?"
-            " AND status = 'used' AND copy_of IS NULL ORDER BY relevance * trust DESC, number",
-            self.id,
-        )
-        findings = []
-        for r in rows[:KEY_FACTS]:
-            facts = json.loads(r["facts"])
-            said = facts[0]["text"] if facts else r["extract"][:400]
-            findings.append({
-                "text": fix_citations(said, set()), "confidence": "low", "sources": [r["number"]],
-            })  # fmt: skip
-        blocks, told = [], set()
-        for i, question in enumerate(self.r["plan"]["sub_questions"], 1):
-            mine = [r for r in rows if i in json.loads(r["answers"]) and r["number"] not in told]
-            told |= {r["number"] for r in mine}
-            blocks.append((question, mine))
-        blocks.append((w["other"], [r for r in rows if r["number"] not in told]))
-        body = "\n\n".join(
-            f"## {title}\n\n"
-            + "\n".join(f"- {fix_citations(r['extract'], set())} [{r['number']}]" for r in mine)
-            for title, mine in blocks
-            if mine
-        )
-        empty = [c["question"] for c in coverage(self.store, self.id) if not c["sources"]]
-        return {"answer": w["answer"], "findings": findings, "body": body, "contradictions": [],
-                "gaps": empty, "next_steps": []}  # fmt: skip
 
     def judged(
         self, report: dict[str, Any], checks: dict[int, Any] | None = None
@@ -1085,7 +1053,7 @@ class Pipeline:
         report: it is delivered, and said not to have been checked."""
         r = self.store.research(self.id)
         report = r["report"]
-        if not self.p.verify or any(w["code"] == "report_without_ai" for w in r["warnings"]):
+        if not self.p.verify:
             return
         cited = [int(n) for n in re.findall(r"\[(\d+)\]", report["answer"])]
         items = [(report["answer"], list(dict.fromkeys(cited)))]

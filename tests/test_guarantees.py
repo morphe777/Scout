@@ -59,7 +59,15 @@ async def test_r03_a_capped_research_ends_with_a_report(h: Harness, cap: float) 
 
 
 async def test_r05b_reserves_count_for_parallel_researches(h: Harness) -> None:
-    h.world.usage = {"prompt_tokens": 9000, "completion_tokens": 9000}
+    def full(step: str, _: str) -> None:
+        """The longest answer that each call allows: a provider that bills more is over the cap by
+        that much (see the README)."""
+        h.world.usage = {
+            "prompt_tokens": 9000,
+            "completion_tokens": min(9000, h.world.last_llm["max_tokens"]),
+        }
+
+    h.world.refuse = full
     h.store.save_settings({"month_cap_eur": 0.25, "research_cap_eur": None})
     body = {"query": "Widget X200", "profile": "best_price"}
     ids = [(await post(h.http, "/researches", **body)).json()["id"] for _ in range(3)]
