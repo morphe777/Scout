@@ -388,10 +388,20 @@ class Store:
         if data not in [json.loads(r["data"]) for r in known]:
             self.event(research_id, code, level, **data)
 
-    def research(self, research_id: str) -> dict[str, Any]:
+    def readable(self, reader: str | None) -> tuple[str, list[str]]:
+        """R-53: the researches that this token may read. None: the person, everything."""
+        if reader is None:
+            return "1 = 1", []
+        return "(coalesce(json_extract(params, '$.confidential'), 0) = 0 OR caller = ?)", [reader]
+
+    def research(self, research_id: str, reader: str | None = None) -> dict[str, Any]:
         row = self.one("SELECT * FROM researches WHERE id = ?", research_id)
         if row is None:
             raise ScoutError("unknown_research", research_id, 404)
+        clause, args = self.readable(reader)
+        sql = f"SELECT 1 FROM researches WHERE id = ? AND {clause}"  # noqa: S608
+        if not self.value(sql, research_id, *args):
+            raise ScoutError("confidential_research", research_id, 403)
         for key in ("profile", "params", "questions", "warnings"):
             row[key] = json.loads(row[key])
         for key in ("plan", "report"):

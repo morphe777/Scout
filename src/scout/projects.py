@@ -5,6 +5,7 @@ R-85  The totals of a project are the sums of its researches; what was spent bes
       searches, questions, deleted researches) is told apart. An unknown cost stays unknown.
 R-90  A question to a project is answered from its completed or partial researches only, without
       any search. Each source cited says its research; what was left out for lack of room is told.
+R-53  What a token may not read is left out, and counted: researches_hidden.
 R-91  One confidential research in the project makes the whole answer confidential.
 """
 
@@ -30,29 +31,46 @@ REPORT = 10_000  # characters of one report
 CITED = re.compile(r"\[(\d+)\]")
 
 
-def labels(store: Store) -> list[str]:
+def labels(store: Store, reader: str | None) -> list[str]:
     """Those already used, the most recent first."""
+    clause, args = store.readable(reader)
     rows = store.all(
-        "SELECT name FROM (SELECT project AS name, created_at AS at FROM researches"
+        f"SELECT name FROM (SELECT project AS name, created_at AS at FROM researches WHERE {clause}"  # noqa: S608
         " UNION ALL SELECT project, created_at FROM tokens UNION ALL SELECT name, 0 FROM projects)"
-        " WHERE name <> '' GROUP BY 1 ORDER BY max(at) DESC"
+        " WHERE name <> '' GROUP BY 1 ORDER BY max(at) DESC",
+        *args,
     )
     return [r["name"] for r in rows]
 
 
-def known_name(store: Store, name: str) -> str:
+def known_name(store: Store, name: str, reader: str | None) -> str:
     name = store.project_name(name)
-    if name not in (known := labels(store)):
+    if name not in (known := labels(store, reader)):
         raise ScoutError("unknown_project", ", ".join(known[:20]), 404)
     return name
 
 
-def researches(store: Store, name: str, done: bool = False) -> list[dict[str, Any]]:
+def researches(
+    store: Store, name: str, reader: str | None, done: bool = False
+) -> list[dict[str, Any]]:
     """The most recent first. done: only those that have a report."""
+    clause, args = store.readable(reader)
     rows = store.all(
-        "SELECT id, status FROM researches WHERE project = ? ORDER BY created_at DESC, id", name
-    )
+        f"SELECT id, status FROM researches WHERE project = ? AND {clause}"  # noqa: S608
+        " ORDER BY created_at DESC, id",
+        name, *args,
+    )  # fmt: skip
     return [store.research(r["id"]) for r in rows if not done or r["status"] in DONE]
+
+
+def hidden(store: Store, name: str, reader: str | None) -> set[str]:
+    """R-53: the researches of the project that this token may not read."""
+    clause, args = store.readable(reader)
+    rows = store.all(
+        f"SELECT id FROM researches WHERE project = ? AND NOT {clause}",  # noqa: S608
+        name, *args,
+    )  # fmt: skip
+    return {r["id"] for r in rows}
 
 
 def _title(r: dict[str, Any]) -> str:
@@ -68,10 +86,11 @@ def _total(values: Iterable[float | None]) -> float | None:
     return None if None in known else sum(v for v in known if v is not None)
 
 
-def overview(store: Store, name: str) -> dict[str, Any]:
-    name = known_name(store, name)
+def overview(store: Store, name: str, reader: str | None) -> dict[str, Any]:
+    name = known_name(store, name, reader)
+    secret = hidden(store, name, reader)
     items = []
-    for r in researches(store, name):
+    for r in researches(store, name, reader):
         pages = store.one(
             """SELECT coalesce(sum(status IN ('used', 'discarded', 'failed')), 0) AS pages_opened,
                coalesce(sum(status = 'failed'), 0) AS pages_failed,
@@ -97,8 +116,9 @@ def overview(store: Store, name: str) -> dict[str, Any]:
     )  # fmt: skip
     distinct = store.all(
         """SELECT key, min(url) AS url FROM sources s JOIN researches r ON r.id = s.research_id
-           WHERE r.project = ? AND s.status = 'used' AND s.copy_of IS NULL GROUP BY key""",
-        name,
+           WHERE r.id IN (SELECT value FROM json_each(?)) AND s.status = 'used'
+           AND s.copy_of IS NULL GROUP BY key""",
+        json.dumps([i["id"] for i in items]),
     )
     summed = ("active_s", "cost_eur", "pages_opened", "pages_failed", "sources_used")
     return {
@@ -115,12 +135,14 @@ def overview(store: Store, name: str) -> dict[str, Any]:
         "month_spent_eur": store.month_spent(project=name),
         "month_cap_eur": store.value("SELECT month_cap_eur FROM projects WHERE name = ?", name),
         "researches": items,
+        "researches_hidden": len(secret),
         "questions": [
             question(q)
             for q in store.all(
-                "SELECT * FROM project_questions WHERE project = ? ORDER BY id DESC LIMIT 20", name
+                "SELECT * FROM project_questions WHERE project = ? ORDER BY id DESC", name
             )
-        ],
+            if not secret.intersection(json.loads(q["researches"]))
+        ][:20],
     }
 
 
@@ -128,14 +150,15 @@ def overview(store: Store, name: str) -> dict[str, Any]:
 
 
 def records(
-    store: Store, name: str, query: str = "", profile: str = "", since: date | None = None
-) -> dict[str, Any]:
+    store: Store, name: str, reader: str | None, query: str = "", profile: str = "",
+    since: date | None = None,
+) -> dict[str, Any]:  # fmt: skip
     """The data of the finished researches, each one in the order of its profile. since: made from
     this day on (Paris)."""
-    name = known_name(store, name)
+    name = known_name(store, name, reader)
     start = datetime.combine(since, time.min, PARIS).timestamp() if since else 0
     wanted = fold(query).split()[:12]
-    found = [r for r in researches(store, name, done=True) if r["created_at"] >= start]
+    found = [r for r in researches(store, name, reader, done=True) if r["created_at"] >= start]
     places = _places(store, [r["id"] for r in found])  # R-84
     rows = []
     for r in found:
@@ -153,7 +176,11 @@ def records(
                 "page": page["page"], "also_in": [p for p in page["at"] if p["research_id"] != r["id"]],
                 **x,
             })  # fmt: skip
-    return {"rows": rows, "sources": len({x["page"] for x in rows})}
+    return {
+        "rows": rows,
+        "sources": len({x["page"] for x in rows}),
+        "hidden": len(hidden(store, name, reader)),
+    }
 
 
 def _places(store: Store, ids: list[str]) -> dict[int, dict[str, Any]]:

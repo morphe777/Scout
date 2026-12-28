@@ -449,8 +449,13 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             "own_month_spent_eur": store.month_spent(who.name),
         }
 
+    def reader(who: Caller) -> str | None:
+        """R-53: None for the person, who reads everything."""
+        return None if who.access == "ui" else who.name
+
     @api.get("/researches")
     async def researches(
+        who: Who,
         q: str = "",
         status: str = "",
         profile: str = "",
@@ -460,8 +465,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=1000)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict[str, Any]:
-        where: list[str] = ["1 = 1"]
-        args: list[Any] = []
+        clause, own = store.readable(reader(who))
+        where: list[str] = [clause]
+        args: list[Any] = [*own]
         for word in fold(q).split()[:12]:  # every word, in any order, without accents
             where.append("instr(search_text, ?)")
             args.append(word)
@@ -490,18 +496,19 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     # A label may hold any character: it is a parameter, never a part of the address.
 
     @api.get("/projects")
-    async def project_labels() -> list[str]:
+    async def project_labels(who: Who) -> list[str]:
         """The labels already used."""
-        return projects.labels(store)
+        return projects.labels(store, reader(who))
 
     @api.get("/projects/detail")
-    async def project_detail(name: str) -> dict[str, Any]:
+    async def project_detail(name: str, who: Who) -> dict[str, Any]:
         """Its researches, its totals and the questions asked. No call to a model."""
-        return projects.overview(store, name)
+        return projects.overview(store, name, reader(who))
 
     @api.get("/projects/records")
     async def project_records(
         name: str,
+        who: Who,
         q: str = "",
         profile: str = "",
         since: date | None = None,
@@ -509,11 +516,12 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict[str, Any]:
         """The data of all its finished researches, a part at a time."""
-        data = projects.records(store, name, q, profile, since)
+        data = projects.records(store, name, reader(who), q, profile, since)
         keys = ("research_id", "research_title", "profile_id", "page", "also_in")
         return {
             "total": len(data["rows"]),
             "sources_total": data["sources"],
+            "researches_hidden": data["hidden"],
             "offset": offset,
             "records": [
                 {**{k: x[k] for k in keys}, **record(x)}
@@ -544,10 +552,10 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @api.get("/researches/{research_id}")
     async def research(
-        research_id: str, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
+        research_id: str, who: Who, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> dict[str, Any]:
         """wait: seconds to wait for the end before answering."""
-        r = store.research(research_id)
+        r = store.research(research_id, reader(who))
         end = now() + wait
         while r["status"] in ("queued", "running") and now() < end:
             await asyncio.sleep(min(1, max(0.01, end - now())))
@@ -564,9 +572,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @api.get("/researches/{research_id}/report", response_model=None)
     async def report(
-        research_id: str, format: Literal["markdown", "brief", "json"] = "markdown"
+        research_id: str, who: Who, format: Literal["markdown", "brief", "json"] = "markdown"
     ) -> dict[str, Any] | Response:
-        r = store.research(research_id)
+        r = store.research(research_id, reader(who))
         if r["status"] not in DONE:
             raise ScoutError("not_finished", r["status"], 409)
         sources = views.sources(store, research_id)
@@ -604,20 +612,21 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         }  # fmt: skip
 
     @api.get("/researches/{research_id}/sources")
-    async def research_sources(research_id: str) -> list[dict[str, Any]]:
-        store.research(research_id)
+    async def research_sources(research_id: str, who: Who) -> list[dict[str, Any]]:
+        store.research(research_id, reader(who))
         return views.sources(store, research_id)
 
     @api.get("/researches/{research_id}/records", response_model=None)
     async def research_records(
         research_id: str,
+        who: Who,
         format: Literal["json", "csv", "page"] = "json",
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
         group: int | None = None,
     ) -> dict[str, Any] | Response:
         """page: for the agents, a part at a time (limit, offset, group)."""
-        r = store.research(research_id)
+        r = store.research(research_id, reader(who))
         data = views.records(store, r)
         if format == "page":
             rows = [x for x in data["rows"] if group is None or x["group_id"] == group]
@@ -664,6 +673,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @api.post("/researches/{research_id}/questions")
     async def ask(research_id: str, body: QuestionIn, who: Who, runner: Queue) -> dict[str, Any]:
+        store.research(research_id, reader(who))
         return await runner.follow_up(research_id, body.question.strip(), who.name, body.wait)
 
     @api.delete("/researches/{research_id}")
@@ -800,8 +810,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return json.dumps({**request_of(body), "can_ask": False}, ensure_ascii=False)
 
     @api.get("/watches")
-    async def watches() -> list[dict[str, Any]]:
-        return [views.watch(store, w) for w in store.all("SELECT * FROM watches ORDER BY name")]
+    async def watches(who: Who) -> list[dict[str, Any]]:
+        rows = store.all("SELECT * FROM watches ORDER BY name")
+        if reader(who) is not None:  # R-53: they are all started by the person
+            rows = [w for w in rows if not json.loads(w["request"]).get("confidential")]
+        return [views.watch(store, w, reader(who)) for w in rows]
 
     @api.post("/watches", status_code=201)
     async def create_watch(body: WatchIn) -> dict[str, Any]:

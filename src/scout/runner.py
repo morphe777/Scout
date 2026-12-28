@@ -343,25 +343,39 @@ class Runner:
         """R-90: one answer from all the finished researches of a project. Not ready after `wait`
         seconds: status pending; the same question asked again gives the same answer, never paid
         for twice, as long as no other research has ended."""
-        name = projects.known_name(self.store, project)
-        rows = projects.researches(self.store, name, done=True)
+        reader = None if caller == UI else caller
+        name = projects.known_name(self.store, project, reader)
+        every = projects.researches(self.store, name, reader)
+        rows = [r for r in every if r["status"] in DONE]
         if not rows:
             raise ScoutError("no_finished_research", name, 409)
-        confidential = any(  # R-91: whatever their state
-            r["params"].get("confidential") for r in projects.researches(self.store, name)
-        )
+        confidential = any(r["params"].get("confidential") for r in every)  # R-91: in any state
         self.s.models("writing", "", confidential)  # refused now rather than later
-        row_id: int | None = self.store.value(
-            "SELECT id FROM project_questions WHERE project = ? AND question = ?"
-            " AND status <> 'failed' AND at >= ? ORDER BY id DESC LIMIT 1",
+        readable = {r["id"] for r in rows}
+        same = self.store.all(
+            "SELECT id, researches, left_out FROM project_questions WHERE project = ?"
+            " AND question = ? AND status <> 'failed' AND at >= ? ORDER BY id DESC",
             name, question, max(r["finished_at"] or 0 for r in rows),
         )  # fmt: skip
+        # R-53: an answer drawn from what this caller may read, all of it and nothing else.
+        row_id = next(
+            (
+                int(q["id"])
+                for q in same
+                if (used := set(json.loads(q["researches"]))) <= readable
+                and len(used) + q["left_out"] == len(readable)
+            ),
+            None,
+        )
         if row_id is None:
+            seen = projects.material(self.store, rows, question)
+            # Its researches are known from the start: deleting one of them forgets the answer too.
             row_id = self.store.run(
-                "INSERT INTO project_questions (project, at, caller, question) VALUES (?, ?, ?, ?)",
-                name, now(), caller, question,
+                "INSERT INTO project_questions (project, at, caller, question, researches, left_out)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                name, now(), caller, question, json.dumps(seen["used"]), seen["left_out"],
             ).lastrowid or 0  # fmt: skip
-            job = self._answer_project(row_id, name, rows, question, caller, confidential)
+            job = self._answer_project(row_id, name, seen, question, caller, confidential)
             self.asked[f"p{row_id}"] = asyncio.create_task(job)
         if task := self.asked.get(f"p{row_id}"):
             await asyncio.wait({task}, timeout=wait)
@@ -370,10 +384,11 @@ class Runner:
             raise ScoutError("interrupted", status=409)
         if row["status"] == "failed":
             raise ScoutError(row["error"], status=409)
-        return projects.question(row)
+        secret = projects.hidden(self.store, name, reader)
+        return {**projects.question(row), "researches_hidden": len(secret)}
 
     async def _answer_project(
-        self, row_id: int, project: str, rows: list[dict[str, Any]], question: str, caller: str,
+        self, row_id: int, project: str, seen: dict[str, Any], question: str, caller: str,
         confidential: bool,
     ) -> None:  # fmt: skip
         start = self.store.value("SELECT coalesce(max(id), 0) FROM calls")
@@ -388,12 +403,6 @@ class Runner:
         budget = Budget([own, *self.s.shared_limits(caller, project)])
         tag = prompts.new_tag()
         try:
-            seen = projects.material(self.store, rows, question)
-            # Known from the start: deleting one of these researches forgets the answer too.
-            self.store.run(
-                "UPDATE project_questions SET researches = ?, left_out = ? WHERE id = ?",
-                json.dumps(seen["used"]), seen["left_out"], row_id,
-            )  # fmt: skip
             text = projects.prompt(
                 question, project, seen["text"], seen["left_out"], self.store.language(), tag
             )

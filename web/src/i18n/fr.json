@@ -793,7 +793,7 @@
   "profile.models": "Modèles d'IA",
   "profile.models.text": "Le réglage général convient presque toujours. Une exception ici ne vaut que pour ce profil.",
   "new.confidential": "Recherche confidentielle",
-  "new.confidential.text": "Seuls les fournisseurs d'IA autorisés servent. Les mots-clés partent quand même vers les moteurs de recherche.",
+  "new.confidential.text": "Seuls les fournisseurs d'IA autorisés servent, et aucun autre agent ne peut la lire. Les mots-clés partent quand même vers les moteurs de recherche.",
   "research.confidential": "Confidentielle",
   "path.undated": "Rien obtenu sur cette période. Refaite sans limite de date.",
   "warning.backup_used": "{type} : {model} ne répond pas, {backup} a pris le relais ({error})",
@@ -837,5 +837,6 @@
   "project.ask.placeholder": "Ex. : quelle offre répond au plus grand nombre de plaintes ?",
   "project.notEnough": "Les sources du projet ne suffisent pas pour une réponse complète.",
   "project.leftOut": "{n} {n:recherche n'a pas été lue|recherches n'ont pas été lues}, faute de place : {read} lues, les plus proches de la question.",
-  "project.sourceOf": "(source {n})"
+  "project.sourceOf": "(source {n})",
+  "error.confidential_research": "Recherche confidentielle : seuls toi et l'agent qui l'a lancée peuvent la lire."
 }

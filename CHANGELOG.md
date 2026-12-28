@@ -3,6 +3,9 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Decimal version numbers `X.Y.Z` (Y and Z go from 0 to 9), not SemVer.
 
 ## [0.5.1] - 2026-12-28
+### Security
+- A confidential research is now read by you and by the agent that started it only. The other agents no longer see it in the lists, the watches, the projects, nor through the answers drawn from it; a project tells them how many researches are left out.
+
 ### Changed
 - When the money left does not pay for a report, the research ends with an error, no longer with a report written without AI. Nothing read is lost: raise the cap, and resuming goes on from there.
 - What a provider bills beyond the worst case expected no longer changes the money set aside for its next calls. A cap reached is raised by the person.

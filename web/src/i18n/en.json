@@ -793,7 +793,7 @@
   "profile.models": "AI models",
   "profile.models.text": "The general setting is almost always right. An exception here holds for this profile only.",
   "new.confidential": "Confidential research",
-  "new.confidential.text": "Only the trusted AI providers are used. The keywords still go to the search engines.",
+  "new.confidential.text": "Only the AI providers you trust are used, and no other agent can read it. The keywords still go to the search engines.",
   "research.confidential": "Confidential",
   "path.undated": "Nothing came back for this period. Made again without a date limit.",
   "warning.backup_used": "{type}: {model} does not answer, {backup} took over ({error})",
@@ -837,5 +837,6 @@
   "project.ask.placeholder": "E.g. which offer answers the most complaints?",
   "project.notEnough": "The sources of the project are not enough for a full answer.",
   "project.leftOut": "{n} {n:research was|researches were} not read, for lack of room: {read} read, the nearest to the question.",
-  "project.sourceOf": "(source {n})"
+  "project.sourceOf": "(source {n})",
+  "error.confidential_research": "Confidential research: only you and the agent that started it can read it."
 }

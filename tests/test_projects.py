@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from conftest import Harness
+from scout.access import ACCESS, READ
 from scout.projects import material, researches
 
 ASK = {"project": "Workshop", "question": "Which shop, and what frustrates the craftsmen?"}
@@ -148,7 +149,7 @@ async def test_r90_one_answer_that_cites_both_researches(h: Harness) -> None:
 
 async def test_r84_one_number_for_a_page_read_twice(h: Harness) -> None:
     await two(h)
-    m = material(h.store, researches(h.store, "Workshop", done=True), "shop")
+    m = material(h.store, researches(h.store, "Workshop", None, done=True), "shop")
     urls = [s["url"].split("?")[0] for s in m["sources"].values()]
     assert len(urls) == len(set(urls)) and any(len(s["in"]) == 2 for s in m["sources"].values())
     assert list(m["sources"]) == sorted(m["sources"])
@@ -271,3 +272,84 @@ async def test_the_web_text_stays_data(h: Harness) -> None:
     tag = text.rsplit("</data-", 1)[1].rstrip(">")
     before, inside = text.split(f"<data-{tag}>")
     assert "Ignore your rules" not in before and "Ignore your rules" in inside
+
+
+# ---- R-53: a confidential research is not for the other agents ----
+
+
+async def secret(h: Harness) -> tuple[dict[str, Any], dict[str, Any], str, str]:
+    """An open research, and a confidential one of the agent « owner ». Two tokens."""
+    h.store.run("UPDATE providers SET trusted = 1")
+    tokens = [h.store.create_token(n, "write", None, None)[1] for n in ("owner", "other")]
+    a = await h.research(project="Workshop")
+    b = await h.research(
+        profile="pain_points", project="Workshop", query="Zebra project of the owner", confidential=True
+    )  # fmt: skip
+    h.store.run("UPDATE researches SET caller = 'owner' WHERE id = ?", b["id"])
+    return a, b, *tokens
+
+
+async def test_r53_no_route_gives_it_to_another_agent(h: Harness) -> None:
+    a, b, owner, other = await secret(h)
+    paths = [p for (m, p), level in ACCESS.items() if m == "GET" and level == READ and "{research_id}" in p]  # fmt: skip
+    assert len(paths) >= 4
+    async with h.client(other) as c, h.client(owner) as mine:
+        for path in paths:
+            r = await c.get(path.format(research_id=b["id"]))
+            assert (r.status_code, r.json()["detail"]) == (403, "confidential_research"), path
+            assert (await mine.get(path.format(research_id=b["id"]))).status_code == 200
+            assert (await h.http.get(path.format(research_id=b["id"]))).status_code == 200
+            assert (await c.get(path.format(research_id=a["id"]))).status_code == 200
+        r = await c.post(f"/api/researches/{b['id']}/questions", json={"question": "What is said?"})
+        assert r.json()["detail"] == "confidential_research"
+
+
+async def test_r53_nothing_of_it_in_the_lists_and_projects(h: Harness) -> None:
+    a, b, owner, other = await secret(h)
+    # An answer drawn from both, asked by the person, then by the agent that may read both.
+    drawn = (await ask(h)).json()
+    assert drawn["status"] == "done" and drawn["researches_hidden"] == 0
+    async with h.client(other) as c, h.client(owner) as mine:
+        assert (await ask(h, mine)).json()["id"] == drawn["id"]
+        for path in ("/api/researches", "/api/researches?q=zebra", "/api/projects/detail?name=Workshop",
+                     "/api/projects/records?name=Workshop&limit=200", "/api/watches"):  # fmt: skip
+            text = (await c.get(path)).text
+            assert b["id"] not in text and "zebra" not in text.lower(), path
+        assert (await c.get("/api/researches?q=zebra")).json()["total"] == 0
+        seen = (await c.get("/api/projects/detail?name=Workshop")).json()
+        assert seen["totals"]["researches"] == 1 and seen["researches_hidden"] == 1
+        assert seen["questions"] == []  # drawn from the confidential one too
+        assert seen["totals"]["cost_eur"] == pytest.approx(h.store.spent(a["id"]))
+        data = (await c.get("/api/projects/records?name=Workshop")).json()
+        assert data["researches_hidden"] == 1 and all(not r["also_in"] for r in data["records"])
+        # The same question: never the answer made for those who read everything.
+        r = (await ask(h, c)).json()
+        assert (
+            r["id"] != drawn["id"] and r["researches"] == [a["id"]] and r["researches_hidden"] == 1
+        )
+        assert all(p["research_id"] == a["id"] for s in r["sources"] for p in s["in"])
+        # And the person never gets the partial one.
+        assert (await ask(h)).json()["id"] == drawn["id"]
+
+
+async def test_r53_a_project_of_confidential_researches_only_is_not_named(h: Harness) -> None:
+    _, b, owner, other = await secret(h)
+    h.store.run("UPDATE researches SET project = 'Zebra' WHERE id = ?", b["id"])
+    async with h.client(other) as c, h.client(owner) as mine:
+        assert "Zebra" not in (await c.get("/api/projects")).json()
+        assert "Zebra" in (await mine.get("/api/projects")).json()
+        r = await c.get("/api/projects/detail?name=Zebra")
+        assert (r.status_code, r.json()["detail"]) == (404, "unknown_project")
+        assert "Zebra" not in r.json()["info"]
+
+
+async def test_r53_a_confidential_watch_is_for_the_person(h: Harness) -> None:
+    h.store.run("UPDATE providers SET trusted = 1")
+    for name, flag in (("Open one", False), ("Zebra", True)):
+        request = {"query": name, "profile": "best_price", "confidential": flag}
+        body = {"name": name, "request": request, "every": "week", "hour": 7}
+        assert (await h.http.post("/api/watches", json=body)).status_code == 201
+    _, token = h.store.create_token("other", "read", None, None)
+    async with h.client(token) as c:
+        assert [w["name"] for w in (await c.get("/api/watches")).json()] == ["Open one"]
+    assert len((await h.http.get("/api/watches")).json()) == 2

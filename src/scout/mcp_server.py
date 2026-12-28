@@ -39,6 +39,8 @@ READS = ToolAnnotations(read_only_hint=True)
 HINTS = {
     "token_not_allowed": "read-only token: ask the owner for a token that may search",
     "not_yours": "a token acts only on the researches it started; start your own",
+    "confidential_research": "only the owner and the agent that started it may read it: do not look for"
+    " its content another way, ask the owner",
     "not_finished": "no report yet: call get_research with wait_seconds",
     "not_running": "this research is already over: see its status with get_research",
     "no_plan_yet": "too early to conclude: try again in a minute",
@@ -140,8 +142,8 @@ def build_mcp(api: Any) -> Any:
         shops of the usual country.
         urls: up to 10 pages to read first, whatever the engines find.
         confidential: true when the request or its context holds private information: only the AI
-        providers that the owner trusts are used, at every step. The keywords still go to the
-        search engines: never put a secret in the query.
+        providers that the owner trusts are used, at every step, and no other agent can read it.
+        The keywords still go to the search engines: never put a secret in the query.
         """
         body = {
             "query": query, "profile": profile, "context": context, "depth": depth,
@@ -309,6 +311,8 @@ def build_mcp(api: Any) -> Any:
         other_cost_eur: spent for the project beside its researches (questions, quick searches,
         deleted researches). cost_usd null: not known for at least one call.
         questions: the last ones asked with ask_project, and their answers.
+        researches_hidden: confidential researches of other agents, left out of all this; the totals
+        do not count them. Also in ask_project and in get_records.
         """
         return await call("GET", "/projects/detail", params={"name": project})
 

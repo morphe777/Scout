@@ -17,7 +17,7 @@ Self-hosted research tool for AI agents: ask a question over MCP, get a sourced 
 - **Spending caps** per research, month, token and project, checked before each paid call, or unlimited. A cap too low to end is refused at once. A research that reaches its cap ends with a report from what was found; if the money left does not pay for it, it is an error, and it goes on from there once the cap is raised.
 - **Access**: one token per agent, read or write, with an optional end date and cap; it can be changed, renewed or revoked.
 - **AI models**: any OpenAI-compatible provider. Two are enough, a fast one and a strong one; each type of call (reflection, sorting, reading, writing, check) can have its own, with a backup if the provider is down, and a profile can have its exceptions.
-- **Confidential researches**: only the AI providers you trust are used, at every step, or the research is refused. The keywords still go to the search engines.
+- **Confidential researches**: only the AI providers you trust are used, at every step, or the research is refused, and no other agent can read it. The keywords still go to the search engines.
 - Interface in French and English, phone and computer.
 
 ## Install

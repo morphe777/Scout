@@ -5,6 +5,9 @@ R-50  session = the person in the interface: everything.
       Settings, keys, tokens and deletions are for the person only ("ui").
 R-51  A revoked token stops at once, and so do its researches.
 R-52  A token acts (answer, finish, cancel, resume) on its own researches only.
+R-53  A confidential research is read by the person and by the token that started it, nobody else:
+      another agent could send it to a provider that is not trusted. The others are told that it
+      exists where a total would be wrong without it, never what it says.
 """
 
 PUBLIC = "public"

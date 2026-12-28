@@ -128,10 +128,13 @@ def summary(store: Store, r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def watch(store: Store, w: dict[str, Any]) -> dict[str, Any]:
+def watch(store: Store, w: dict[str, Any], reader: str | None = None) -> dict[str, Any]:
+    clause, args = store.readable(reader)
     runs = store.all(
-        "SELECT id FROM researches WHERE watch_id = ? ORDER BY created_at DESC LIMIT 5", w["id"]
-    )
+        f"SELECT id FROM researches WHERE watch_id = ? AND {clause}"  # noqa: S608
+        " ORDER BY created_at DESC LIMIT 5",
+        w["id"], *args,
+    )  # fmt: skip
     return {
         **{k: w[k] for k in ("id", "name", "every", "hour", "day", "error")},
         "request": json.loads(w["request"]),
